@@ -1,0 +1,36 @@
+[project]
+name = "parakh"
+version = "0.1.0"
+description = "Cited answers over Indian listed-company filings"
+readme = "README.md"
+authors = [
+    { name = "romir", email = "romirzadoo1@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "alembic>=1.20.1",
+    "pgvector>=0.5.1",
+    "psycopg[binary]>=3.3.9",
+    "pydantic-settings>=2.16.3",
+    "sqlalchemy>=2.1.9",
+    "typer>=0.29.2",
+]
+
+[project.scripts]
+parakh = "parakh.cli:app"
+
+[build-system]
+requires = ["uv_build>=0.13.7,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]

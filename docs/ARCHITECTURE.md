@@ -9,7 +9,15 @@ Current state of the system. Edited in place as it changes.
 | `backend/` | Python project (package `parakh`), managed by `uv` |
 | `backend/src/parakh/` | Package source (src layout) |
 | `backend/src/parakh/cli.py` | `parakh` command-line entry point (Typer) |
+| `backend/src/parakh/config.py` | `Settings` (pydantic-settings): typed config from environment variables, falling back to the repo-root `.env` |
+| `docker-compose.yml` | Local Postgres 17 + pgvector (`db` service) |
+| `.env.example` | Template for `.env` (gitignored): DB credentials and `DATABASE_URL` |
 | `backend/tests/` | `pytest` tests |
+
+## Local services and configuration
+- **Database:** `docker compose up -d --wait` starts `db` from the `pgvector/pgvector:pg17` image (Postgres 17 with the pgvector extension compiled in). Port 5432 is bound to `127.0.0.1` only, data lives in the named volume `pgdata` (survives `docker compose down`, removed by `down -v`), and the healthcheck runs `pg_isready` so `--wait` returns only once the DB accepts connections.
+- **One `.env` for both sides:** Docker Compose reads the repo-root `.env` for `${POSTGRES_*}` substitution (`POSTGRES_PASSWORD` is required, `:?` aborts if missing). The backend reads the same file through `Settings`. Precedence: real environment variables > `.env` > field defaults. On Cloud Run there is no `.env`; values come from environment variables and Secret Manager.
+- **`DATABASE_URL`** uses the SQLAlchemy form `postgresql+psycopg://user:pass@host:port/db` (`+psycopg` selects the psycopg 3 driver).
 
 ## Packaging & runtime
 

@@ -4,12 +4,16 @@ The Python package behind parakh.ai: ingestion, retrieval, agents, and the API. 
 
 ## Setup
 
+From the repo root:
+
 ```
+cp .env.example .env          # then set POSTGRES_PASSWORD and the same password in DATABASE_URL
+docker compose up -d --wait   # Postgres 17 + pgvector on localhost:5432
 cd backend
 uv sync
 ```
 
-`uv sync` creates `.venv` with Python 3.12 and installs the exact versions in `uv.lock`, plus `parakh` itself in editable mode.
+`uv sync` creates `.venv` with Python 3.12 and installs the exact versions in `uv.lock`, plus `parakh` itself in editable mode. Settings come from environment variables first, then from the repo-root `.env`.
 
 ## Commands
 

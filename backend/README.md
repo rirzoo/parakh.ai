@@ -13,6 +13,8 @@ cd backend
 uv sync
 ```
 
+Then create the tables with `uv run alembic upgrade head`. Tests that need the database skip themselves when Postgres isn't running.
+
 `uv sync` creates `.venv` with Python 3.12 and installs the exact versions in `uv.lock`, plus `parakh` itself in editable mode. Settings come from environment variables first, then from the repo-root `.env`.
 
 ## Commands

@@ -1,0 +1,23 @@
+# local study notes and agent config (not versioned)
+docs/CONCEPTS.md
+PARAKH-AI.md
+docs/ROADMAP.md
+CONCEPTS/
+.claude/
+CLAUDE.md
+
+# secrets and data
+.env
+data/
+
+# python
+.venv/
+__pycache__/
+*.pyc
+.ruff_cache/
+.pytest_cache/
+dist/
+
+# node
+node_modules/
+.next/

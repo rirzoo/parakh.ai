@@ -56,3 +56,28 @@ def test_ingest_refuses_a_changed_file(session, tmp_path, monkeypatch):
     write_data(tmp_path).write_text(XBRL + " ")
     with pytest.raises(ValueError):
         list(ingest(session, tmp_path))
+
+
+def test_embed_missing_fills_one_batch_at_a_time(session):
+    from sqlalchemy import func
+
+    from parakh.db import EMBEDDING_DIM, Chunk
+    from parakh.embed import BATCH
+    from parakh.ingest import embed_missing
+
+    def missing():
+        return session.scalar(select(func.count()).where(Chunk.embedding.is_(None)))
+
+    calls = []
+
+    def fake_embed(texts):
+        calls.append(texts)
+        return [[1.0] + [0.0] * (EMBEDDING_DIM - 1) for _ in texts]
+
+    before = missing()
+    if before == 0:
+        pytest.skip("no unembedded chunks in this database")
+    batches = embed_missing(session, fake_embed)
+    n = next(batches)  # one batch only: the database may hold thousands of chunks
+    assert n == len(calls[0]) <= BATCH
+    assert missing() == before - n

@@ -12,6 +12,7 @@ class Settings(BaseSettings):
 
     database_url: str
     data_dir: Path = ROOT / "data"
+    gemini_api_key: str | None = None  # from aistudio.google.com; embeddings are skipped without it
 
 
 def get_settings() -> Settings:

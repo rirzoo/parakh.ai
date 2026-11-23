@@ -32,20 +32,44 @@ def inbox(
 
 @app.command()
 def ingest() -> None:
-    """Load the files in data/manifest.csv into Postgres. Files already loaded are skipped."""
+    """Load the files in data/manifest.csv into Postgres, then embed passages that have no
+    embedding yet. Safe to re-run: files already loaded are skipped, and embedding resumes."""
+    from google.genai.errors import APIError
+    from sqlalchemy import func, select
     from sqlalchemy.orm import Session
 
+    from parakh import embed
     from parakh.config import get_settings
-    from parakh.db import get_engine
-    from parakh.ingest import ingest as run
+    from parakh.db import Chunk, get_engine
+    from parakh.ingest import embed_missing
+    from parakh.ingest import ingest as load
 
-    count = 0
+    settings = get_settings()
     with Session(get_engine()) as session:
-        for line in run(session, get_settings().data_dir):
+        count = 0
+        for line in load(session, settings.data_dir):
             typer.echo(line)
             count += 1
-    if count == 0:
-        typer.echo("nothing new to load")
+        if count == 0:
+            typer.echo("nothing new to load")
+
+        todo = session.scalar(select(func.count()).where(Chunk.embedding.is_(None)))
+        if todo == 0:
+            return
+        if not settings.gemini_api_key:
+            typer.echo(f"{todo} chunks not embedded: set GEMINI_API_KEY in .env")
+            return
+        gemini = embed.client(settings.gemini_api_key)
+        done = 0
+        try:
+            for n in embed_missing(session, lambda texts: embed.embed_documents(gemini, texts)):
+                done += n
+                if done % 1000 < n or done == todo:
+                    typer.echo(f"embedded {done}/{todo} chunks")
+        except APIError as e:
+            typer.echo(f"stopped after {done}/{todo} chunks: {e.code} {e.message}")
+            typer.echo("run `parakh ingest` again later to carry on")
+            raise typer.Exit(1) from e
 
 
 @app.callback()

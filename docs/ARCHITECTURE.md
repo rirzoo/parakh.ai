@@ -14,10 +14,11 @@ Current state of the system. Edited in place as it changes.
 | `backend/src/parakh/inbox.py` | `sort_inbox()`: identifies downloaded filings, files them under `data/raw/`, records them in `data/manifest.csv` |
 | `backend/src/parakh/xbrl.py` | `parse_facts()`: numeric facts from an iXBRL filing, in contexts without dimensions, value in rupees as filed (shown number × 10^`scale`, negated for `sign="-"`). Dimensional facts (segments, related parties) are skipped for now |
 | `backend/src/parakh/chunking.py` | `chunk_pdf()`: annual-report PDF → passages of up to 2,000 characters, each on one page and tagged with the section heading it sits under |
-| `backend/src/parakh/ingest.py` | `ingest()`: loads manifest files not yet in `documents`, one transaction per file; `COMPANIES` holds each symbol's display name and sector |
+| `backend/src/parakh/embed.py` | Gemini client (with retry/backoff) and `embed_documents()`: `gemini-embedding-001`, `RETRIEVAL_DOCUMENT`, 768 dimensions |
+| `backend/src/parakh/ingest.py` | `ingest()`: loads manifest files not yet in `documents`, one transaction per file; `embed_missing()`: embeds chunks whose `embedding` is NULL, a batch at a time; `COMPANIES` holds each symbol's display name and sector |
 | `backend/alembic.ini`, `backend/migrations/` | Alembic migrations; `env.py` takes the URL from `Settings` and diffs against `parakh.db.Base.metadata` |
 | `docker-compose.yml` | Local Postgres 17 + pgvector (`db` service) |
-| `.env.example` | Template for `.env` (gitignored): DB credentials and `DATABASE_URL` |
+| `.env.example` | Template for `.env` (gitignored): DB credentials, `DATABASE_URL`, `GEMINI_API_KEY` |
 | `backend/tests/` | `pytest` tests |
 | `data/` | Filings (gitignored, except `manifest.csv`). `inbox/`: fresh downloads. `raw/<SYMBOL>/FY<yy>_{annual_report.pdf, xbrl_standalone.html, xbrl_consolidated.html}`: sorted files. `manifest.csv`: one row per file. Location set by `Settings.data_dir` |
 
@@ -46,6 +47,8 @@ Current state of the system. Edited in place as it changes.
 - **`section`** is the last heading seen, carried across pages. It is NULL before the first heading.
 - **Packing:** text blocks are joined into chunks of up to 2,000 characters (about 500 tokens). A chunk never crosses a page, because the page is what a citation opens. A new heading starts a new chunk unless the current one is under 400 characters. A block longer than 2,000 characters (a large table) is cut at line breaks.
 - **Not kept:** table structure (tables come out as lines of text; XBRL holds the statement figures) and the position on the page (bbox).
+
+**Embedding** (`embed_missing()`, the last step of `parakh ingest`): selects chunks with `embedding IS NULL`, 50 at a time (`embed.BATCH`, about 16k tokens, under the free tier's per-minute token budget), embeds them with `gemini-embedding-001` as `RETRIEVAL_DOCUMENT` at 768 dimensions, writes the vectors and commits each batch. The SDK retries 429 and 5xx responses with exponential backoff (8 attempts, up to 90 s apart). If it still fails (daily quota, network), the command stops with exit code 1 and the next run carries on from the chunks still NULL. Without `GEMINI_API_KEY` the step is skipped and the count of unembedded chunks is printed. Questions will be embedded with the same model as `RETRIEVAL_QUERY`, so the model must not change without re-embedding every chunk.
 
 ## Data model
 One Postgres database holds passages, vectors and figures, so a cited passage and a reported number can be checked against each other in SQL.

@@ -7,14 +7,15 @@ A file whose sha256 is already in `documents` is skipped, so re-running only loa
 
 import csv
 import hashlib
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from parakh.chunking import chunk_pdf
 from parakh.db import Chunk, Company, Document, XbrlFact
+from parakh.embed import BATCH
 from parakh.xbrl import parse_facts
 
 # NSE symbol -> (name, sector). Filings spell names inconsistently (e.g. "HERO MOTOCORP LIMITED").
@@ -78,3 +79,20 @@ def ingest(session: Session, data_dir: Path) -> Iterator[str]:
             what = f"{len(facts)} facts"
         session.commit()
         yield f"loaded  {row['path']}  {what}"
+
+
+def embed_missing(
+    session: Session, embed: Callable[[list[str]], list[list[float]]]
+) -> Iterator[int]:
+    """Embed chunks that have no embedding yet, BATCH at a time, committing each batch.
+    Yields the batch size. If it stops (quota, network), a re-run carries on from there."""
+    while rows := session.execute(
+        select(Chunk.id, Chunk.text).where(Chunk.embedding.is_(None)).limit(BATCH)
+    ).all():
+        vectors = embed([r.text for r in rows])
+        session.execute(
+            update(Chunk),
+            [{"id": r.id, "embedding": v} for r, v in zip(rows, vectors, strict=True)],
+        )
+        session.commit()
+        yield len(rows)

@@ -17,6 +17,11 @@ Current state of the system. Edited in place as it changes.
 | `.env.example` | Template for `.env` (gitignored): DB credentials and `DATABASE_URL` |
 | `backend/tests/` | `pytest` tests |
 | `data/` | Filings (gitignored, except `manifest.csv`). `inbox/`: fresh downloads. `raw/<SYMBOL>/FY<yy>_{annual_report.pdf, xbrl_standalone.html, xbrl_consolidated.html}`: sorted files. `manifest.csv`: one row per file. Location set by `Settings.data_dir` |
+| `web/` | Next.js web app (TypeScript, npm). `DESIGN.md` beside it is the local design reference (gitignored) |
+| `web/src/app/` | Routes: `page.tsx` (`/`), `ask/page.tsx` (`/ask`), `coverage/page.tsx` (`/coverage`); `layout.tsx` (font, nav, footer); `globals.css` (design tokens) |
+| `web/src/components/` | Page components; `ui/` holds the shadcn components (popover, sheet, tabs) |
+| `web/src/lib/` | `types.ts` (planned `/ask` response shape), `format.ts` (₹ crore and FY formatting), `companies.ts` (symbol → name, sector), `manifest.ts` (reads `data/manifest.csv`) |
+| `web/src/fixtures/answer.ts` | The one sample answer the Ask page shows until the API exists |
 
 ## Local services and configuration
 - **Database:** `docker compose up -d --wait` starts `db` from the `pgvector/pgvector:pg17` image (Postgres 17 with the pgvector extension compiled in). Port 5432 is bound to `127.0.0.1` only, data lives in the named volume `pgdata` (survives `docker compose down`, removed by `down -v`), and the healthcheck runs `pg_isready` so `--wait` returns only once the DB accepts connections.
@@ -41,6 +46,13 @@ One Postgres database holds passages, vectors and figures, so a cited passage an
 | `xbrl_facts` | Reported figures parsed from XBRL | `statement` ∈ `standalone`, `consolidated` (CHECK). `value` is `numeric` exactly as filed (rupees for money, never pre-converted to crore/lakh); `unit` says what it is. `period_start` null for point-in-time (balance-sheet) facts. Unique per (`document_id`, `concept`, `context_ref`). |
 
 Migrations: `uv run alembic upgrade head` applies them; `uv run alembic revision --autogenerate -m "<msg>"` drafts a new one from model changes (always review it: autogenerate can't see extensions, and `CREATE EXTENSION vector` is written by hand in the first migration); `uv run alembic check` fails if models and DB disagree.
+
+## Web app
+- **Stack:** Next.js 16 (App Router, React 19, TypeScript), Tailwind CSS v4, shadcn/ui on Radix for the popover, sheet and tabs only. `next.config.ts` sets `output: "standalone"` (a self-contained server for the Cloud Run image) and `cacheComponents: true`.
+- **Design tokens:** colours, type scale and radii from `web/DESIGN.md` (Mercury's design language) live in `@theme` in `globals.css`, so classes are named after them (`bg-night`, `text-ink`, `text-h1`, `rounded-pill`). shadcn's own variables (`--color-popover`, `--color-ring`, …) point at the same tokens. Font: Inter (variable) via `next/font/google`, used at weights 360/420/480.
+- **Rendering:** `/` is static. `/coverage` is static too: `getFilings()` reads `../data/manifest.csv` at build time inside `"use cache"`. `/ask` reads `?q=` from the URL, so its result renders inside `<Suspense>` at request time while the rest of the page is prerendered (Partial Prerendering). The question box is a GET form (`next/form`), so it also works without JavaScript.
+- **Data until the API exists:** `/ask` always shows `sampleAnswer` from `web/src/fixtures/answer.ts`, typed by `web/src/lib/types.ts`. Its values come from the real filings in `data/raw/` (consolidated full-year XBRL facts; annual-report passages with their PDF page). For any other question the page says live answers aren't switched on yet. Citation links open the BSE document; passages add `#page=N`.
+- **Commands** (from `web/`): `npm run dev`, `npm run build`, `npm run lint`, `npm test` (Node's test runner on `src/lib/*.test.ts`).
 
 ## Packaging & runtime
 

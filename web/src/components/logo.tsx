@@ -1,13 +1,14 @@
 import Link from "next/link";
 
-// Wordmark: a touchstone streak inside a ring, then the name in wide caps (Mercury sets its own name the same way).
+// The emblem (the same drawing as app/icon.svg, cropped to the dots), then the name in wide caps.
 export function Logo() {
   return (
     <Link href="/" className="flex items-center gap-2.5 rounded-sm text-on-dark" aria-label="parakh home">
-      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-        <circle cx="12" cy="12" r="10.5" stroke="currentColor" strokeWidth="1.5" />
-        <path d="M7.5 15.5 16.5 8.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-        <circle cx="16.5" cy="8.5" r="1.6" fill="var(--color-periwinkle)" />
+      <svg width="22" height="22" viewBox="11 11 42 42" aria-hidden="true">
+        <circle cx="20" cy="20" r="9" fill="#F7F7FC" />
+        <circle cx="44" cy="20" r="9" fill="#747BFF" />
+        <circle cx="20" cy="44" r="9" fill="#F7F7FC" />
+        <circle cx="44" cy="44" r="9" fill="#F7F7FC" />
       </svg>
       <span className="text-[17px] font-display tracking-[0.22em]">PARAKH</span>
     </Link>

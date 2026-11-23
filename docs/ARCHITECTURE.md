@@ -13,6 +13,7 @@ Current state of the system. Edited in place as it changes.
 | `backend/src/parakh/db.py` | Schema as SQLAlchemy 2 ORM models + `get_engine()` |
 | `backend/src/parakh/inbox.py` | `sort_inbox()`: identifies downloaded filings, files them under `data/raw/`, records them in `data/manifest.csv` |
 | `backend/src/parakh/xbrl.py` | `parse_facts()`: numeric facts from an iXBRL filing, in contexts without dimensions, value in rupees as filed (shown number × 10^`scale`, negated for `sign="-"`). Dimensional facts (segments, related parties) are skipped for now |
+| `backend/src/parakh/chunking.py` | `chunk_pdf()`: annual-report PDF → passages of up to 2,000 characters, each on one page and tagged with the section heading it sits under |
 | `backend/src/parakh/ingest.py` | `ingest()`: loads manifest files not yet in `documents`, one transaction per file; `COMPANIES` holds each symbol's display name and sector |
 | `backend/alembic.ini`, `backend/migrations/` | Alembic migrations; `env.py` takes the URL from `Settings` and diffs against `parakh.db.Base.metadata` |
 | `docker-compose.yml` | Local Postgres 17 + pgvector (`db` service) |
@@ -36,9 +37,15 @@ Current state of the system. Edited in place as it changes.
 `parakh ingest` reads `data/manifest.csv` and, for each file whose sha256 is not yet in `documents`:
 1. Checks the file's sha256 against the manifest (stops on a mismatch: the file changed after it was recorded).
 2. Creates the company on first sight, with the name and sector from `parakh.ingest.COMPANIES` (filings spell names inconsistently, e.g. `HERO MOTOCORP LIMITED`).
-3. Inserts the `documents` row and, for XBRL, every fact from `parse_facts()` into `xbrl_facts`, then commits. One transaction per file, so a failure leaves earlier files loaded and the failed one absent; re-running picks up from there.
+3. Inserts the `documents` row and its contents, then commits: for XBRL, every fact from `parse_facts()` into `xbrl_facts`; for an annual report, every passage from `chunk_pdf()` into `chunks`, with `embedding` left NULL. One transaction per file, so a failure leaves earlier files loaded and the failed one absent; re-running picks up from there.
 
 `xbrl_facts.fiscal_year` comes from each fact's own period end, so the prior-year balance sheet (`PY_I`) in an FY26 filing is labelled 2025. Context ids are the same in every filing: `OneD` = Jan–Mar quarter, `FourD` = full year, `OneI` = year-end instant, `PY_I` = prior year-end. A full load of the 40 XBRL files gives 9,592 facts in about 5 s.
+
+**Chunking annual reports** (`chunk_pdf()`): plain PyMuPDF text with font sizes (`page.get_text("dict")`), one process, about 2 s per report; all 20 give 21,329 chunks (about 1,300 characters on average) in about 40 s. pymupdf4llm gives better markdown but takes about 1 s per page, too heavy for a shared laptop.
+- **Headings** are found by font size: the first one to three lines of a text block, set at least 1.25× the report's most common (body) size, with at least three letters. A block that is large all the way down (a cover letter, a pull quote) is text, not a heading. This finds section titles (`Board's Report`, `Notes to the Consolidated Financial Statements`) but not bold sub-headings at body size, and some design pages yield slogans as headings.
+- **`section`** is the last heading seen, carried across pages. It is NULL before the first heading.
+- **Packing:** text blocks are joined into chunks of up to 2,000 characters (about 500 tokens). A chunk never crosses a page, because the page is what a citation opens. A new heading starts a new chunk unless the current one is under 400 characters. A block longer than 2,000 characters (a large table) is cut at line breaks.
+- **Not kept:** table structure (tables come out as lines of text; XBRL holds the statement figures) and the position on the page (bbox).
 
 ## Data model
 One Postgres database holds passages, vectors and figures, so a cited passage and a reported number can be checked against each other in SQL.

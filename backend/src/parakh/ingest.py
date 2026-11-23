@@ -1,8 +1,8 @@
 """Load the filings listed in data/manifest.csv into Postgres.
 
 Each file becomes one `documents` row, and its contents go in with it in the same transaction:
-XBRL facts into `xbrl_facts`. A file whose sha256 is already in `documents` is skipped, so
-re-running only loads what is new.
+XBRL facts into `xbrl_facts`, annual-report passages into `chunks` (embedded later).
+A file whose sha256 is already in `documents` is skipped, so re-running only loads what is new.
 """
 
 import csv
@@ -13,7 +13,8 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from parakh.db import Company, Document, XbrlFact
+from parakh.chunking import chunk_pdf
+from parakh.db import Chunk, Company, Document, XbrlFact
 from parakh.xbrl import parse_facts
 
 # NSE symbol -> (name, sector). Filings spell names inconsistently (e.g. "HERO MOTOCORP LIMITED").
@@ -48,8 +49,8 @@ def ingest(session: Session, data_dir: Path) -> Iterator[str]:
     Yields a line per file loaded."""
     loaded = set(session.scalars(select(Document.sha256)))
     for row in csv.DictReader((data_dir / "manifest.csv").open()):
-        if row["sha256"] in loaded or row["doc_type"] != "xbrl_results":
-            continue  # annual reports: chunked in the next step
+        if row["sha256"] in loaded:
+            continue
         data = (data_dir / row["path"]).read_bytes()
         if hashlib.sha256(data).hexdigest() != row["sha256"]:
             raise ValueError(f"{row['path']} changed since it was added to the manifest")
@@ -64,10 +65,16 @@ def ingest(session: Session, data_dir: Path) -> Iterator[str]:
         )
         session.add(doc)
         session.flush()  # assigns doc.id
-        facts = parse_facts(data.decode("utf-8", errors="replace"))
-        session.add_all(
-            XbrlFact(document_id=doc.id, company_id=company.id, statement=row["statement"], **f)
-            for f in facts
-        )
+        if row["doc_type"] == "annual_report":
+            chunks = chunk_pdf(data_dir / row["path"])
+            session.add_all(Chunk(document_id=doc.id, **c) for c in chunks)
+            what = f"{len(chunks)} chunks"
+        else:
+            facts = parse_facts(data.decode("utf-8", errors="replace"))
+            session.add_all(
+                XbrlFact(document_id=doc.id, company_id=company.id, statement=row["statement"], **f)
+                for f in facts
+            )
+            what = f"{len(facts)} facts"
         session.commit()
-        yield f"loaded  {row['path']}  {len(facts)} facts"
+        yield f"loaded  {row['path']}  {what}"

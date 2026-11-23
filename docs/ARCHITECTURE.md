@@ -13,6 +13,7 @@ Current state of the system. Edited in place as it changes.
 | `backend/src/parakh/db.py` | Schema as SQLAlchemy 2 ORM models + `get_engine()` |
 | `backend/src/parakh/inbox.py` | `sort_inbox()`: identifies downloaded filings, files them under `data/raw/`, records them in `data/manifest.csv` |
 | `backend/src/parakh/xbrl.py` | `parse_facts()`: numeric facts from an iXBRL filing, in contexts without dimensions, value in rupees as filed (shown number × 10^`scale`, negated for `sign="-"`). Dimensional facts (segments, related parties) are skipped for now |
+| `backend/src/parakh/ingest.py` | `ingest()`: loads manifest files not yet in `documents`, one transaction per file; `COMPANIES` holds each symbol's display name and sector |
 | `backend/alembic.ini`, `backend/migrations/` | Alembic migrations; `env.py` takes the URL from `Settings` and diffs against `parakh.db.Base.metadata` |
 | `docker-compose.yml` | Local Postgres 17 + pgvector (`db` service) |
 | `.env.example` | Template for `.env` (gitignored): DB credentials and `DATABASE_URL` |
@@ -30,6 +31,14 @@ Current state of the system. Edited in place as it changes.
 - **Annual reports:** the PDF BSE serves at `xml-data/corpfiling/attachhis/<guid>.pdf`. It starts with the company's cover letter to the exchanges, which names the symbol and the report year.
 - **`parakh inbox --symbol <NSE symbol>`** sorts one company at a time from `data/inbox/`. It recognises XBRL by its `Symbol` and `NatureOfReportStandaloneConsolidated` facts and its latest context end date, and PDFs by the cover letter's "Annual Report … 20xx-yy" (and "Symbol" line, when there is one). `--symbol` names every file in the batch, because files spell symbols their own way (`BAJAJAUTO`, `M&amp;M`) and some cover letters (Infosys) print none; a file whose own symbol differs from it, ignoring case and punctuation, stays in the inbox. Recognised files move to `data/raw/<SYMBOL>/`, Chrome's `_files` folder is deleted, and `manifest.csv` gets a row (`symbol, fiscal_year, doc_type, statement, path, source_url, sha256`). A file already in the manifest (same sha256) is dropped; one whose target path is taken stays in the inbox.
 - **Current set:** 10 companies × FY25, FY26 × (annual report, standalone XBRL, consolidated XBRL) = 60 files, about 500 MB. IT: TCS, INFY, WIPRO, HCLTECH, TECHM. Auto: MARUTI, M&M, BAJAJ-AUTO, EICHERMOT, HEROMOTOCO.
+
+## Ingestion
+`parakh ingest` reads `data/manifest.csv` and, for each file whose sha256 is not yet in `documents`:
+1. Checks the file's sha256 against the manifest (stops on a mismatch: the file changed after it was recorded).
+2. Creates the company on first sight, with the name and sector from `parakh.ingest.COMPANIES` (filings spell names inconsistently, e.g. `HERO MOTOCORP LIMITED`).
+3. Inserts the `documents` row and, for XBRL, every fact from `parse_facts()` into `xbrl_facts`, then commits. One transaction per file, so a failure leaves earlier files loaded and the failed one absent; re-running picks up from there.
+
+`xbrl_facts.fiscal_year` comes from each fact's own period end, so the prior-year balance sheet (`PY_I`) in an FY26 filing is labelled 2025. Context ids are the same in every filing: `OneD` = Jan–Mar quarter, `FourD` = full year, `OneI` = year-end instant, `PY_I` = prior year-end. A full load of the 40 XBRL files gives 9,592 facts in about 5 s.
 
 ## Data model
 One Postgres database holds passages, vectors and figures, so a cited passage and a reported number can be checked against each other in SQL.

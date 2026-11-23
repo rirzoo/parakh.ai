@@ -22,6 +22,7 @@ Then create the tables with `uv run alembic upgrade head`. Tests that need the d
 ```
 uv run parakh --help     # list commands
 uv run parakh version    # print the installed version
+uv run parakh inbox --symbol INFY   # sort one company's downloads from data/inbox into data/raw
 uv run pytest            # tests
 uv run ruff check        # lint
 uv run ruff format       # format

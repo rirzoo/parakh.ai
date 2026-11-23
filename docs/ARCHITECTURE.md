@@ -11,15 +11,24 @@ Current state of the system. Edited in place as it changes.
 | `backend/src/parakh/cli.py` | `parakh` command-line entry point (Typer) |
 | `backend/src/parakh/config.py` | `Settings` (pydantic-settings): typed config from environment variables, falling back to the repo-root `.env` |
 | `backend/src/parakh/db.py` | Schema as SQLAlchemy 2 ORM models + `get_engine()` |
+| `backend/src/parakh/inbox.py` | `sort_inbox()`: identifies downloaded filings, files them under `data/raw/`, records them in `data/manifest.csv` |
 | `backend/alembic.ini`, `backend/migrations/` | Alembic migrations; `env.py` takes the URL from `Settings` and diffs against `parakh.db.Base.metadata` |
 | `docker-compose.yml` | Local Postgres 17 + pgvector (`db` service) |
 | `.env.example` | Template for `.env` (gitignored): DB credentials and `DATABASE_URL` |
 | `backend/tests/` | `pytest` tests |
+| `data/` | Filings (gitignored, except `manifest.csv`). `inbox/`: fresh downloads. `raw/<SYMBOL>/FY<yy>_{annual_report.pdf, xbrl_standalone.html, xbrl_consolidated.html}`: sorted files. `manifest.csv`: one row per file. Location set by `Settings.data_dir` |
 
 ## Local services and configuration
 - **Database:** `docker compose up -d --wait` starts `db` from the `pgvector/pgvector:pg17` image (Postgres 17 with the pgvector extension compiled in). Port 5432 is bound to `127.0.0.1` only, data lives in the named volume `pgdata` (survives `docker compose down`, removed by `down -v`), and the healthcheck runs `pg_isready` so `--wait` returns only once the DB accepts connections.
 - **One `.env` for both sides:** Docker Compose reads the repo-root `.env` for `${POSTGRES_*}` substitution (`POSTGRES_PASSWORD` is required, `:?` aborts if missing). The backend reads the same file through `Settings`. Precedence: real environment variables > `.env` > field defaults. On Cloud Run there is no `.env`; values come from environment variables and Secret Manager.
 - **`DATABASE_URL`** uses the SQLAlchemy form `postgresql+psycopg://user:pass@host:port/db` (`+psycopg` selects the psycopg 3 driver).
+
+## Source data
+- **Where from:** BSE, downloaded by hand in a browser. NSE's terms forbid automated collection, and its download links often fail. Both exchanges carry the same filings.
+- **XBRL:** each company's March-quarter "Integrated Filing (Finance)" (BSE company page → Integrated Filing → Integrated Filing (Finance); the `Mar-Qtr` and `Mar-Yearly` rows open the same filing). It is inline XBRL: an HTML page whose numbers are wrapped in `ix:nonFraction` / `ix:nonNumeric` tags pointing at `xbrli:context` (period, dimensions) and unit definitions, in SEBI's `in-capmkt` taxonomy (versions dated 2025-01-31 and 2026-01-31). One filing holds both the quarter (Jan–Mar) and the full year (Apr–Mar). Standalone and consolidated are separate filings. Saved from Chrome as "Webpage, Complete", which lowercases tag names and adds a `<!-- saved from url=... -->` comment that gives the source URL.
+- **Annual reports:** the PDF BSE serves at `xml-data/corpfiling/attachhis/<guid>.pdf`. It starts with the company's cover letter to the exchanges, which names the symbol and the report year.
+- **`parakh inbox --symbol <NSE symbol>`** sorts one company at a time from `data/inbox/`. It recognises XBRL by its `Symbol` and `NatureOfReportStandaloneConsolidated` facts and its latest context end date, and PDFs by the cover letter's "Annual Report … 20xx-yy" (and "Symbol" line, when there is one). `--symbol` names every file in the batch, because files spell symbols their own way (`BAJAJAUTO`, `M&amp;M`) and some cover letters (Infosys) print none; a file whose own symbol differs from it, ignoring case and punctuation, stays in the inbox. Recognised files move to `data/raw/<SYMBOL>/`, Chrome's `_files` folder is deleted, and `manifest.csv` gets a row (`symbol, fiscal_year, doc_type, statement, path, source_url, sha256`). A file already in the manifest (same sha256) is dropped; one whose target path is taken stays in the inbox.
+- **Current set:** 10 companies × FY25, FY26 × (annual report, standalone XBRL, consolidated XBRL) = 60 files, about 500 MB. IT: TCS, INFY, WIPRO, HCLTECH, TECHM. Auto: MARUTI, M&M, BAJAJ-AUTO, EICHERMOT, HEROMOTOCO.
 
 ## Data model
 One Postgres database holds passages, vectors and figures, so a cited passage and a reported number can be checked against each other in SQL.

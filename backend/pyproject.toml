@@ -12,6 +12,7 @@ dependencies = [
     "pgvector>=0.5.1",
     "psycopg[binary]>=3.3.9",
     "pydantic-settings>=2.16.3",
+    "pymupdf>=2.1",
     "sqlalchemy>=2.1.9",
     "typer>=0.29.2",
 ]

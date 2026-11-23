@@ -1,0 +1,101 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+/* Design tokens from DESIGN.md (Mercury). Every utility class in the app is named after one of these. */
+@theme {
+  --color-primary: #5266eb;
+  --color-on-primary: #ffffff;
+  --color-periwinkle: #9cb4e8;
+  --color-canvas: #fbfcfd;
+  --color-surface: #ffffff;
+  --color-surface-tint: #fbfbff;
+  --color-lavender: #edecfb;
+  --color-night: #171721;
+  --color-night-raised: #1e1e2a;
+  --color-ink: #28253b;
+  --color-ink-secondary: #554e7b;
+  --color-on-dark: #ededf3;
+  --color-fog: #c3c3cc;
+  --color-slate: #70707d;
+
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-weight-book: 360;
+  --font-weight-ui: 420;
+  --font-weight-display: 480;
+
+  /* Type scale. Headline sizes are fluid so they shrink on phones. */
+  --text-stat: clamp(44px, 4vw + 1rem, 60px);
+  --text-stat--line-height: 1.1;
+  --text-display: clamp(38px, 3.5vw + 1rem, 52px);
+  --text-display--line-height: 1.1;
+  --text-display--letter-spacing: 0.01em;
+  --text-h1: clamp(32px, 2.5vw + 1rem, 42px);
+  --text-h1--line-height: 1.15;
+  --text-h1--letter-spacing: 0.42px;
+  --text-h2: clamp(24px, 1.5vw + 1rem, 28px);
+  --text-h2--line-height: 1.2;
+  --text-h2--letter-spacing: 0.42px;
+  --text-lead: clamp(20px, 1vw + 1rem, 24px);
+  --text-lead--line-height: 1.25;
+  --text-lead--letter-spacing: 0.48px;
+  --text-body-lg: 18px;
+  --text-body-lg--line-height: 1.35;
+  --text-body: 16px;
+  --text-body--line-height: 1.4;
+  --text-ui: 16px;
+  --text-ui--line-height: 1;
+  --text-ui-sm: 14px;
+  --text-ui-sm--line-height: 1;
+  --text-ui-sm--letter-spacing: 0.07px;
+  --text-eyebrow: 14px;
+  --text-eyebrow--line-height: 1;
+  --text-eyebrow--letter-spacing: 0.28px;
+  --text-legal: 12px;
+  --text-legal--line-height: 1.4;
+  --text-legal--letter-spacing: 0.24px;
+
+  --radius-xs: 4px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 32px;
+  --radius-pill: 40px;
+}
+
+/* shadcn components read these names; point them at the Mercury tokens. */
+@theme inline {
+  --color-background: var(--color-canvas);
+  --color-foreground: var(--color-ink);
+  --color-popover: var(--color-surface);
+  --color-popover-foreground: var(--color-ink);
+  --color-muted: var(--color-lavender);
+  --color-muted-foreground: var(--color-ink-secondary);
+  --color-secondary: var(--color-lavender);
+  --color-border: rgb(112 115 147 / 0.18);
+  --color-input: rgb(112 115 147 / 0.22);
+  --color-ring: var(--color-primary);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-night text-ink font-sans text-body font-[400] antialiased;
+  }
+  :focus-visible {
+    @apply outline-2 outline-offset-2 outline-primary;
+  }
+}
+
+/* Centred page column. */
+@utility wrap {
+  width: 100%;
+  max-width: 1152px;
+  margin-inline: auto;
+  padding-inline: 16px;
+  @media (width >= 48rem) {
+    padding-inline: 32px;
+  }
+}

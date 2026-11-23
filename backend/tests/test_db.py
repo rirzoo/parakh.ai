@@ -1,22 +1,6 @@
-import pytest
 from sqlalchemy import func, select
-from sqlalchemy.exc import OperationalError
-from sqlalchemy.orm import Session
 
-from parakh.db import EMBEDDING_DIM, Chunk, Company, Document, get_engine
-
-
-@pytest.fixture
-def session():
-    """Session inside a transaction that is always rolled back: tests leave no rows behind."""
-    try:
-        conn = get_engine().connect()
-    except OperationalError:
-        pytest.skip("Postgres not running (docker compose up -d --wait)")
-    trans = conn.begin()
-    yield Session(bind=conn)
-    trans.rollback()
-    conn.close()
+from parakh.db import EMBEDDING_DIM, Chunk, Company, Document
 
 
 def one_hot(i: int) -> list[float]:

@@ -9,7 +9,8 @@ CLAUDE.md
 
 # secrets and data
 .env
-data/
+data/*
+!data/manifest.csv
 
 # python
 .venv/

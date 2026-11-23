@@ -12,6 +12,7 @@ Current state of the system. Edited in place as it changes.
 | `backend/src/parakh/config.py` | `Settings` (pydantic-settings): typed config from environment variables, falling back to the repo-root `.env` |
 | `backend/src/parakh/db.py` | Schema as SQLAlchemy 2 ORM models + `get_engine()` |
 | `backend/src/parakh/inbox.py` | `sort_inbox()`: identifies downloaded filings, files them under `data/raw/`, records them in `data/manifest.csv` |
+| `backend/src/parakh/xbrl.py` | `parse_facts()`: numeric facts from an iXBRL filing, in contexts without dimensions, value in rupees as filed (shown number × 10^`scale`, negated for `sign="-"`). Dimensional facts (segments, related parties) are skipped for now |
 | `backend/alembic.ini`, `backend/migrations/` | Alembic migrations; `env.py` takes the URL from `Settings` and diffs against `parakh.db.Base.metadata` |
 | `docker-compose.yml` | Local Postgres 17 + pgvector (`db` service) |
 | `.env.example` | Template for `.env` (gitignored): DB credentials and `DATABASE_URL` |

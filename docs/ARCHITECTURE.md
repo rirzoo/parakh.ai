@@ -272,3 +272,31 @@ Built from the repo root (`podman build -t parakh .` or `docker build`), because
     --security-opt label=disable -v "$PWD/data:/data:ro" parakh
   ```
   `--network host` lets `localhost:5432` in `DATABASE_URL` reach the database; `label=disable` lets SELinux (Fedora) allow the read-only mount without relabelling `data/`.
+
+## Deploy (Google Cloud)
+Prepared in Phase 7, **not yet run**: it creates billed resources, so the owner runs it.
+
+**What runs where**
+| Piece | Google Cloud | Notes |
+|---|---|---|
+| `parakh-api` | Cloud Run service | The image's default command. 2 vCPU, 2 GiB (the embedding model is ~0.4 GB in memory), scales 0 to 2 instances, 300 s request timeout (long SSE answers). Public URL; the app checks JWTs itself. |
+| `parakh-ingest` | Cloud Run job | Same image, command `sh -c "alembic upgrade head && parakh ingest"`: migrates, then loads and embeds every filing in `/data/manifest.csv`. 4 vCPU, 8 GiB, up to 3 h. Re-runs skip loaded files (`sha256`). Run by hand: `gcloud run jobs execute parakh-ingest --region REGION --wait`. |
+| Database | Cloud SQL, Postgres 17, `db-f1-micro`, instance `parakh-db` | Reached through the Cloud SQL Unix socket (`/cloudsql/PROJECT:REGION:parakh-db`), so it needs no public IP or TLS setup. pgvector is a supported extension; the first migration creates it. |
+| Filings + embedding model | Cloud Storage bucket `PROJECT-parakh-data` | Mounted read-only at `/data` in both (Cloud Run volume mount, Cloud Storage FUSE), the same layout as local `data/`. |
+| Secrets | Secret Manager: `DATABASE_URL`, `GEMINI_API_KEY`, `JWT_SECRET` | Exposed as environment variables (`--set-secrets ...:latest`); only `parakh-run` may read them. |
+| Image | Artifact Registry repo `parakh`, tagged with the commit sha | |
+
+**Identities:** `parakh-run` (what the service and job run as: Cloud SQL client, reader of the three secrets and of the bucket) and `parakh-deploy` (what GitHub Actions acts as: Cloud Run admin, Artifact Registry writer, may deploy services that run as `parakh-run`). No service-account key exists: GitHub Actions logs in through Workload Identity Federation. GitHub gives the job a short-lived OIDC token naming the repository and branch, Google's pool `github` accepts it only when `assertion.repository == 'rirzoo/parakh.ai'` and `assertion.ref == 'refs/heads/main'`, and trades it for a short-lived `parakh-deploy` token.
+
+**Pipeline (`.github/workflows/deploy.yml`):** on every push to `main` (and by hand): authenticate (WIF), `docker build`, push to Artifact Registry, `gcloud run deploy parakh-api`, `gcloud run jobs deploy parakh-ingest` (both create or update), then `curl -sf <url>/health`. The job is skipped while the repository variable `GCP_PROJECT` is unset, so the workflow is harmless before setup. It does not run migrations on the service; the ingest job does.
+
+**Runbook (owner, once):**
+1. Install the Google Cloud CLI and log in: `gcloud auth login`. Pick or create a project with billing enabled.
+2. `bash infra/gcp-setup.sh PROJECT_ID [REGION]` (default `asia-south1`). It enables the APIs and creates the registry, bucket, Cloud SQL instance, database and user, the three secrets (asks for the Gemini key; generates the DB password and `JWT_SECRET`), the two service accounts and their roles, and the WIF pool and provider. Every step skips what exists, so it can be re-run.
+3. Upload the data it prints: `gcloud storage rsync -r data/raw gs://BUCKET/raw`, the same for `data/models`, and `gcloud storage cp data/manifest.csv gs://BUCKET/manifest.csv`.
+4. Set the four repository variables it prints (`gh variable set GCP_PROJECT ...`, `GCP_REGION`, `GCP_WIF_PROVIDER`, `GCP_DEPLOYER`). They are identifiers, not secrets.
+5. Merge to `main`: the workflow deploys. Then `gcloud run jobs execute parakh-ingest --region REGION --wait` loads the database (CPU embedding of every passage: expect most of an hour; restoring a `pg_dump` of the local database is a faster alternative).
+6. Add a user: run `parakh user add` locally with `DATABASE_URL` pointing at Cloud SQL through the Cloud SQL Auth Proxy, or as a one-off job execution.
+7. Check: log in at `https://<service url>/auth/token`, then `curl -N` `/ask`.
+
+**Cost:** Cloud SQL `db-f1-micro` runs all month (about $10); Cloud Run, Artifact Registry, Cloud Storage and Secret Manager are pennies at demo traffic, and the API scales to zero.

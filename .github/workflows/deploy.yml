@@ -1,0 +1,67 @@
+# Builds the image and deploys the API (parakh-api) and the ingest job (parakh-ingest) to
+# Cloud Run on every push to main. Does nothing until infra/gcp-setup.sh has run and the four
+# GCP_* repository variables are set (docs/ARCHITECTURE.md, "Deploy").
+name: deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write  # lets the job ask GitHub for an OIDC token, which Google trades for access
+
+concurrency: deploy  # one deploy at a time, in push order
+
+jobs:
+  deploy:
+    if: vars.GCP_PROJECT != ''
+    runs-on: ubuntu-latest
+    env:
+      REGION: ${{ vars.GCP_REGION }}
+      IMAGE: ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT }}/parakh/parakh:${{ github.sha }}
+      SQL: ${{ vars.GCP_PROJECT }}:${{ vars.GCP_REGION }}:parakh-db
+      RUNTIME: parakh-run@${{ vars.GCP_PROJECT }}.iam.gserviceaccount.com
+      BUCKET: ${{ vars.GCP_PROJECT }}-parakh-data
+      SECRETS: DATABASE_URL=DATABASE_URL:latest,GEMINI_API_KEY=GEMINI_API_KEY:latest,JWT_SECRET=JWT_SECRET:latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: google-github-actions/auth@v2  # Workload Identity Federation: no key file
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOYER }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+        with:
+          project_id: ${{ vars.GCP_PROJECT }}
+
+      - name: Build and push the image
+        run: |
+          gcloud auth configure-docker "$REGION-docker.pkg.dev" --quiet
+          docker build -t "$IMAGE" .
+          docker push "$IMAGE"
+
+      - name: Deploy the API
+        run: |
+          gcloud run deploy parakh-api --image "$IMAGE" --region "$REGION" \
+            --service-account "$RUNTIME" --add-cloudsql-instances "$SQL" --set-secrets "$SECRETS" \
+            --add-volume name=data,type=cloud-storage,bucket="$BUCKET",readonly=true \
+            --add-volume-mount volume=data,mount-path=/data \
+            --cpu 2 --memory 2Gi --timeout 300 --min-instances 0 --max-instances 2 \
+            --allow-unauthenticated
+
+      - name: Update the ingest job (run it by hand when filings change)
+        run: |
+          gcloud run jobs deploy parakh-ingest --image "$IMAGE" --region "$REGION" \
+            --service-account "$RUNTIME" --set-cloudsql-instances "$SQL" --set-secrets "$SECRETS" \
+            --add-volume name=data,type=cloud-storage,bucket="$BUCKET",readonly=true \
+            --add-volume-mount volume=data,mount-path=/data \
+            --cpu 4 --memory 8Gi --task-timeout 3h --max-retries 0 \
+            --command sh --args=-c,"alembic upgrade head && parakh ingest"
+
+      - name: Smoke test
+        run: |
+          url=$(gcloud run services describe parakh-api --region "$REGION" --format 'value(status.url)')
+          curl -sf "$url/health"

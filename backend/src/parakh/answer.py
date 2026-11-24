@@ -81,6 +81,7 @@ class Answer:
     # How the answer was made, for `parakh eval` and later the trace view.
     retrieved: list[int] = field(default_factory=list)  # chunk ids in rank order
     bad_ids: list[int] = field(default_factory=list)  # cited ids that were never given
+    uncited: int = 0  # claims that name no source (agent answers only)
     model_version: str = ""
     prompt_tokens: int = 0
     output_tokens: int = 0
@@ -125,12 +126,14 @@ def context(passages: list[Passage], figures: list[Figure]) -> tuple[str, dict[i
     return "\n".join(lines), sources
 
 
+# Free-tier limits answer 429 when exceeded; back off and retry instead of failing.
+RETRY = types.HttpRetryOptions(
+    attempts=6, initial_delay=5, max_delay=60, http_status_codes=[429, 500, 503]
+)
+
+
 def make_client(api_key: str) -> genai.Client:
-    # Free-tier limits answer 429 when exceeded; back off and retry instead of failing.
-    retry = types.HttpRetryOptions(
-        attempts=6, initial_delay=5, max_delay=60, http_status_codes=[429, 500, 503]
-    )
-    return genai.Client(api_key=api_key, http_options=types.HttpOptions(retry_options=retry))
+    return genai.Client(api_key=api_key, http_options=types.HttpOptions(retry_options=RETRY))
 
 
 def ask(

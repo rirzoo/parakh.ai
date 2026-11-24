@@ -68,7 +68,10 @@ def ingest() -> None:
 @app.command()
 def ask(
     question: str,
-    mode: str = typer.Option("hybrid", help="Passage search: hybrid or vector."),
+    mode: str = typer.Option("hybrid", help="Passage search: hybrid or vector (rag only)."),
+    engine: str = typer.Option(
+        "rag", help="rag: one Gemini call over fixed retrieval. agent: an ADK agent with tools."
+    ),
 ) -> None:
     """Answer a question from the filings, citing a source for every claim."""
     from sqlalchemy.orm import Session
@@ -84,12 +87,17 @@ def ask(
     if not settings.gemini_api_key:
         typer.echo("set GEMINI_API_KEY in .env (a key from Google AI Studio)")
         raise typer.Exit(1)
-    # Questions are embedded one at a time, which gains nothing from the iGPU, and the GPU
-    # plugin sometimes fails mid-run (CL_OUT_OF_RESOURCES). CPU vectors match (cosine 0.9999).
-    embedder = Embedder(settings.embedding_model_dir, "CPU")
-    client = make_client(settings.gemini_api_key)
-    with Session(get_engine()) as session:
-        a = answer(session, embedder, client, question, model=settings.answer_model, mode=mode)
+    if engine == "agent":
+        from parakh.agent import ask as agent_ask
+
+        a = agent_ask(question, settings.answer_model)
+    else:
+        # Questions are embedded one at a time, which gains nothing from the iGPU, and the GPU
+        # plugin sometimes fails mid-run (CL_OUT_OF_RESOURCES). CPU vectors match (cosine 0.9999).
+        embedder = Embedder(settings.embedding_model_dir, "CPU")
+        client = make_client(settings.gemini_api_key)
+        with Session(get_engine()) as session:
+            a = answer(session, embedder, client, question, model=settings.answer_model, mode=mode)
 
     typer.echo(a.text)
     if a.figures:
@@ -126,8 +134,12 @@ def ask(
 def eval_(
     subset: str = typer.Option("all", help="all, or a tag such as smoke"),
     mode: str = typer.Option("hybrid", help="Passage search: hybrid or vector."),
+    engine: str = typer.Option("rag", help="rag (one Gemini call) or agent (ADK agent)."),
     retrieval_only: bool = typer.Option(
         False, "--retrieval-only", help="Score passage retrieval only; no Gemini calls."
+    ),
+    wait_for_quota: bool = typer.Option(
+        False, "--wait-for-quota", help="At the daily Gemini limit, sleep until it resets."
     ),
 ) -> None:
     """Run the eval set (backend/evals/v0.jsonl) and print a row for docs/EVALS.md."""
@@ -140,6 +152,8 @@ def eval_(
     from sqlalchemy.orm import Session
 
     from parakh import evals
+    from parakh.agent import NoAnswer
+    from parakh.agent import ask as agent_ask
     from parakh.answer import ask as answer
     from parakh.answer import make_client
     from parakh.config import get_settings
@@ -158,7 +172,7 @@ def eval_(
     embedder = Embedder(settings.embedding_model_dir, "CPU")
     client = None if retrieval_only else make_client(settings.gemini_api_key)
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-    log = settings.data_dir / "evals" / f"{stamp}-{subset}-{mode}.jsonl"
+    log = settings.data_dir / "evals" / f"{stamp}-{subset}-{engine}-{mode}.jsonl"
     log.parent.mkdir(exist_ok=True)
 
     results = []
@@ -182,19 +196,34 @@ def eval_(
                 # The client already retries 429/5xx for about 2.5 minutes. When Gemini stays
                 # overloaded longer, pause and try the question again, then record it as an
                 # error (scored as a failure) rather than lose the whole run.
-                for attempt in range(3):
+                attempt, a = 0, None
+                while attempt < 3:
                     try:
-                        a = answer(
-                            session, embedder, client, q, model=settings.answer_model, mode=mode
-                        )
+                        if engine == "agent":
+                            a = agent_ask(q, settings.answer_model)
+                        else:
+                            a = answer(
+                                session, embedder, client, q, model=settings.answer_model, mode=mode
+                            )
+                        break
+                    except NoAnswer as e:
+                        typer.echo(f"{case['id']}  {e}")
                         break
                     except APIError as e:
                         if e.code == 429 and "PerDay" in str(e):  # waiting won't help today
-                            typer.echo(f"{case['id']}  daily Gemini quota used up; stopping")
-                            raise typer.Exit(2) from e
-                        typer.echo(f"{case['id']}  Gemini error {e.code}, attempt {attempt + 1}")
+                            if not wait_for_quota:
+                                typer.echo(f"{case['id']}  daily Gemini quota used up; stopping")
+                                raise typer.Exit(2) from e
+                            wait = evals.seconds_to_quota_reset()
+                            typer.echo(
+                                f"{case['id']}  daily quota used up; waiting {wait / 3600:.1f} h"
+                            )
+                            time.sleep(wait)
+                            continue  # the wait doesn't use up an attempt
+                        attempt += 1
+                        typer.echo(f"{case['id']}  Gemini error {e.code}, attempt {attempt}")
                         time.sleep(120)
-                else:
+                if a is None:
                     r.correct, r.error = False, True
                     out.write(json.dumps({"id": case["id"], "error": True}) + "\n")
                     results.append(r)
@@ -215,6 +244,8 @@ def eval_(
                             "not_found": a.not_found,
                             "sources": [s.id for s in a.sources],
                             "bad_ids": a.bad_ids,
+                            "uncited": a.uncited,
+                            "tokens": a.prompt_tokens + a.output_tokens,
                             "seconds": round(a.seconds, 1),
                             "model": a.model_version,
                         }
@@ -242,9 +273,9 @@ def eval_(
         "tokens/q",
         "model",
     ]
-    typer.echo("\n| date | commit | subset | search | " + " | ".join(cols) + " |")
+    typer.echo("\n| date | commit | subset | engine | search | " + " | ".join(cols) + " |")
     typer.echo(
-        f"| {datetime.date.today()} | `{commit}` | {subset} | {mode} | "
+        f"| {datetime.date.today()} | `{commit}` | {subset} | {engine} | {mode} | "
         + " | ".join(scores.get(c, "-") for c in cols)
         + " |"
     )

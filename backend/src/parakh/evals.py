@@ -12,7 +12,7 @@ Every check is code, with no model judging a model:
 Across all answers:
 - **citation support:** each cited passage's quote appears in that passage (spacing, case and
   quote marks ignored); each cited figure's value appears in the text; an id the model was
-  never given counts as unsupported.
+  never given, and an agent claim that names no source, count as unsupported.
 - **false refusals:** answerable questions answered with no source cited.
 """
 
@@ -20,8 +20,10 @@ import json
 import re
 import statistics
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -32,6 +34,13 @@ from parakh.db import Chunk, Company, Document
 EVAL_DIR = Path(__file__).resolve().parents[2] / "evals"
 TOLERANCE = Decimal("0.005")  # 0.5%, relative
 POINTS = Decimal("0.5")  # percentage points, for answers that are percentages
+
+
+def seconds_to_quota_reset(now: datetime | None = None) -> float:
+    """Until 00:05 Pacific time, a few minutes after Gemini's free-tier daily limits reset."""
+    now = now or datetime.now(ZoneInfo("America/Los_Angeles"))
+    reset = (now + timedelta(days=1)).replace(hour=0, minute=5, second=0, microsecond=0)
+    return (reset - now).total_seconds()
 
 
 def load(name: str = "v0", subset: str = "all") -> list[dict]:
@@ -63,7 +72,7 @@ def norm(s: str) -> str:
 
 
 def citation_checks(a: Answer) -> list[bool]:
-    """One True/False per cited source, plus a False per invented id."""
+    """One True/False per cited source, plus a False per invented id and per uncited claim."""
     checks = []
     for s in a.sources:
         if s.passage:
@@ -72,7 +81,7 @@ def citation_checks(a: Answer) -> list[bool]:
             f = s.figure
             said = rupee_amounts(a.text) if f.unit == "INR" else numbers(a.text)
             checks.append(any(close(x, f.value) for x in said))
-    return checks + [False] * len(a.bad_ids)
+    return checks + [False] * (len(a.bad_ids) + a.uncited)
 
 
 def gold_pages(session: Session, chunk_ids: list[int], gold: dict) -> bool:

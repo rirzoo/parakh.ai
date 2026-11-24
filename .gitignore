@@ -23,3 +23,6 @@ dist/
 # node
 node_modules/
 .next/
+
+# adk web dev sessions
+.adk/

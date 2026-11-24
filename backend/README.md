@@ -34,6 +34,8 @@ The model runs on an Intel iGPU by default. On a machine without one, set `EMBED
 
 `parakh ask` makes one Gemini request per question. Put a Google AI Studio key in `.env` as `GEMINI_API_KEY`; the free tier is enough. The model is `gemini-3.5-flash-lite` unless `ANSWER_MODEL` in `.env` names another. Each run also loads the embedding model, which takes about 10 s.
 
+`parakh ask --engine agent` answers with a Google ADK agent instead. The agent chooses its own passage searches and XBRL figures. It makes about 2 Gemini requests per question, at most 5. To watch it work step by step, run `uv run adk web adk_agents` and open http://localhost:8000. Every message sent there is a real Gemini request.
+
 ## Commands
 
 ```
@@ -42,6 +44,8 @@ uv run parakh version    # print the installed version
 uv run parakh inbox --symbol INFY   # sort one company's downloads from data/inbox into data/raw
 uv run parakh ingest     # load data/manifest.csv into Postgres and embed the passages (re-runs resume)
 uv run parakh ask "What was TCS's revenue in FY26?"   # a cited answer from the filings
+uv run parakh ask --engine agent "What was TCS's revenue in FY26?"   # the same, answered by the ADK agent
+uv run adk web adk_agents   # ADK's dev UI: chat with the agent and inspect each step
 uv run parakh eval --subset smoke   # score answers on the eval set (docs/EVALS.md)
 uv run pytest            # tests
 uv run ruff check        # lint

@@ -20,6 +20,8 @@ Current state of the system. Edited in place as it changes.
 | `backend/src/parakh/question.py` | `parse()`: the companies, fiscal years and statement (standalone/consolidated) a question names, by pattern matching |
 | `backend/src/parakh/figures.py` | `get_figure()`: one reported figure from `xbrl_facts` by company, FY, statement, concept and period; `headline_figures()`: the fixed `HEADLINE` set for some companies and years |
 | `backend/src/parakh/answer.py` | `ask()`: plain RAG, one Gemini call: retrieves passages and headline figures, numbers them as sources, and maps the ids the model cites back to their rows; `SYSTEM` is the model's instructions |
+| `backend/src/parakh/agent.py` | `ask()`: the Phase 4 answerer, one ADK `LlmAgent` that calls `search_filings` and `get_figures` itself; `INSTRUCTION` is its prompt, `AgentReply` its structured answer |
+| `backend/adk_agents/filings/agent.py` | `root_agent` for `adk web adk_agents` (ADK's dev UI) |
 | `backend/src/parakh/evals.py` | Scoring for `parakh eval`: `load()` reads an eval set, `correct()` and `citation_checks()` check an answer in code, `summary()` makes the `docs/EVALS.md` row |
 | `backend/evals/` | Eval sets: `v0.jsonl`, one question per line with its kind, gold answer and subsets |
 | `backend/alembic.ini`, `backend/migrations/` | Alembic migrations; `env.py` takes the URL from `Settings` and diffs against `parakh.db.Base.metadata` |
@@ -99,8 +101,25 @@ Current state of the system. Edited in place as it changes.
 
 **Untrusted text:** passage text comes from PDFs anyone could have written into, and it goes straight into the prompt. The only guard so far is the instruction to treat it as data. The deterministic checks (does the quote exist in the passage, does the number match `xbrl_facts`) are measured by `parakh eval` and move into the critic in Phase 5.
 
+## Answering (ADK agent)
+`parakh ask --engine agent "<question>"` calls `agent.ask()`. One Google ADK `LlmAgent` decides what to look up, instead of the fixed scope and headline list above.
+1. **Tools:** two plain functions that ADK turns into function declarations from their signatures and docstrings.
+   - `search_filings(query, symbols?, fiscal_years?)` runs `search_passages()` (hybrid, 10 passages).
+   - `get_figures(symbols, fiscal_years, concepts, statement, period)` runs `get_figure()` for every combination, so one call can fetch a whole comparison.
+   Each row a tool returns gets a `source_id`, and the row is saved in the session state under `sources` (`_register`: the same row keeps its id; the dict is reassigned because ADK only records a state change when a key is set). Tools open their own DB session and only read.
+2. **Agent:** `build_agent()` sets the model (`Gemini` with the same retry options and the key passed straight to the client), the instruction (companies from `ingest.COMPANIES`, fiscal years loaded, the `HEADLINE` concepts as a menu, the citation and refusal rules), the tools, and `output_schema=AgentReply` with `output_key="reply"`.
+3. **Structured output:** `AgentReply` is a list of `claims`, each one sentence with its `source_ids`, plus `citations` (passage quotes), `figures` and `not_found`. With an AI Studio key, ADK can't ask Gemini for a schema and tools at once, so it adds a `set_model_response` tool whose arguments are the schema; the model ends by calling it, and ADK writes the validated reply to `state["reply"]`.
+4. **Run:** `InMemoryRunner` creates a session, then `run_async` loops: model call, tool calls, model call, until the reply is set. `RunConfig(max_llm_calls=5)` caps it. The instruction asks for every tool call in one turn, so a question normally takes 2 model calls. Hitting the cap raises `NoAnswer`.
+5. **Mapping back:** `source_rows()` rebuilds the `Passage` and `Figure` rows from state, and the claims are mapped to them as in plain RAG, giving the same `Answer` (text = each claim followed by its `[ids]`). Claims with no ids are counted in `Answer.uncited`.
+
+**Cost:** each model call resends the conversation so far, tool results included, so a question with two searches can reach 75k prompt tokens (plain RAG: about 9k).
+
+**`adk web`:** `cd backend && uv run adk web adk_agents` opens ADK's dev UI on port 8000. It shows each event: the model's tool calls, their arguments and results, the state after each step, and the final reply. Every message sent there is a real Gemini request.
+
+**Untrusted text:** passages now reach a model that can call tools. The tools only read, the instruction says tool results are data, and the cap limits how many calls a planted instruction could trigger.
+
 ## Evals
-`parakh eval` runs every question in `backend/evals/v0.jsonl` through `answer.ask()` and scores the answers in code (`evals.py`), with no model judging a model. What each kind and column means is in `docs/EVALS.md`.
+`parakh eval` runs every question in `backend/evals/v0.jsonl` through `answer.ask()`, or `agent.ask()` with `--engine agent`, and scores the answers in code (`evals.py`), with no model judging a model. What each kind and column means is in `docs/EVALS.md`.
 - **Gold answers** are stored in the eval file, not looked up at run time, so a parser bug that changed `xbrl_facts` would show up as a failure instead of moving the target.
 - **Numbers in prose:** `rupee_amounts()` reads every number in the answer, scaling `crore` by 10^7 and `lakh crore` by 10^12, so "Rs 2,67,021 crore" and "Rs 2.67 lakh crore" both compare with the rupee value in `xbrl_facts`. A match is within 0.5%.
 - **Retrieval hit@10** is scored from the chunk ids `ask()` retrieved, or with `--retrieval-only` from the same parse-and-search steps without the Gemini call.

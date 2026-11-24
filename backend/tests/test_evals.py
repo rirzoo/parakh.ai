@@ -1,7 +1,9 @@
+from datetime import datetime
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 from parakh.answer import Answer, Source
-from parakh.evals import citation_checks, correct, load, rupee_amounts
+from parakh.evals import citation_checks, correct, load, rupee_amounts, seconds_to_quota_reset
 from parakh.figures import Figure
 from parakh.retrieval import Passage
 
@@ -20,8 +22,16 @@ REVENUE = Figure(
 PASSAGE = Passage(7, "TCS", 2026, 56, None, "Attrition  was 13.7% for FY 2026.", "u")
 
 
-def answer(text, figures=(), sources=(), not_found=(), bad_ids=()):
-    return Answer("q", text, list(figures), list(not_found), list(sources), bad_ids=list(bad_ids))
+def answer(text, figures=(), sources=(), not_found=(), bad_ids=(), uncited=0):
+    return Answer(
+        "q",
+        text,
+        list(figures),
+        list(not_found),
+        list(sources),
+        bad_ids=list(bad_ids),
+        uncited=uncited,
+    )
 
 
 def test_rupee_amounts_reads_crore_and_lakh_crore():
@@ -52,8 +62,9 @@ def test_citation_checks():
         "Attrition was 13.7% [1]; revenue Rs 2,67,021 crore [3].",
         sources=[good, made_up, fig],
         bad_ids=[9],
+        uncited=1,  # an agent claim that names no source
     )
-    assert citation_checks(a) == [True, False, True, False]
+    assert citation_checks(a) == [True, False, True, False, False]
 
 
 def test_eval_set_is_well_formed():
@@ -72,3 +83,9 @@ def test_passage_needs_a_gold_page_and_no_not_found(monkeypatch):
     assert correct(None, case, answer("Attrition was 13.7% [1].", sources=[cite]))
     hedged = answer("The sources don't say [1].", sources=[cite], not_found=["the effect"])
     assert not correct(None, case, hedged)
+
+
+def test_quota_resets_after_midnight_pacific():
+    pt = ZoneInfo("America/Los_Angeles")
+    assert seconds_to_quota_reset(datetime(2026, 11, 24, 23, 0, tzinfo=pt)) == 65 * 60
+    assert seconds_to_quota_reset(datetime(2026, 11, 24, 0, 1, tzinfo=pt)) == 24 * 3600 + 4 * 60

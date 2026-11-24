@@ -68,7 +68,10 @@ def ingest() -> None:
 @app.command()
 def ask(
     question: str,
-    mode: str = typer.Option("hybrid", help="Passage search: hybrid or vector."),
+    mode: str = typer.Option("hybrid", help="Passage search: hybrid or vector (rag only)."),
+    engine: str = typer.Option(
+        "rag", help="rag: one Gemini call over fixed retrieval. agent: an ADK agent with tools."
+    ),
 ) -> None:
     """Answer a question from the filings, citing a source for every claim."""
     from sqlalchemy.orm import Session
@@ -84,12 +87,17 @@ def ask(
     if not settings.gemini_api_key:
         typer.echo("set GEMINI_API_KEY in .env (a key from Google AI Studio)")
         raise typer.Exit(1)
-    # Questions are embedded one at a time, which gains nothing from the iGPU, and the GPU
-    # plugin sometimes fails mid-run (CL_OUT_OF_RESOURCES). CPU vectors match (cosine 0.9999).
-    embedder = Embedder(settings.embedding_model_dir, "CPU")
-    client = make_client(settings.gemini_api_key)
-    with Session(get_engine()) as session:
-        a = answer(session, embedder, client, question, model=settings.answer_model, mode=mode)
+    if engine == "agent":
+        from parakh.agent import ask as agent_ask
+
+        a = agent_ask(question, settings.answer_model)
+    else:
+        # Questions are embedded one at a time, which gains nothing from the iGPU, and the GPU
+        # plugin sometimes fails mid-run (CL_OUT_OF_RESOURCES). CPU vectors match (cosine 0.9999).
+        embedder = Embedder(settings.embedding_model_dir, "CPU")
+        client = make_client(settings.gemini_api_key)
+        with Session(get_engine()) as session:
+            a = answer(session, embedder, client, question, model=settings.answer_model, mode=mode)
 
     typer.echo(a.text)
     if a.figures:

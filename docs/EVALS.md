@@ -48,6 +48,7 @@ uv run parakh eval --subset smoke --engine agent --wait-for-quota   # the ADK ag
 | 2026-11-24 | `e739b56` | smoke | agent | hybrid | 9 | 100% (5/5) | 50% (1/2) | 90% (9/10) | 100% (2/2) | 0% (0/7) | 100% (2/2) | 18.0 | 266.3 | 6576 | gemini-3.5-flash-lite |
 | 2026-11-24 | `e739b56` | smoke | rag | hybrid | 9 | 100% (5/5) | 50% (1/2) | 100% (13/13) | 100% (2/2) | 0% (0/7) | 100% (2/2) | 9.0 | 42.0 | 8881 | gemini-3.5-flash-lite |
 | 2026-11-24 | `e38a2cc` | smoke | multi | hybrid | 9 | 100% (5/5) | 50% (1/2) | 100% (9/9) | 100% (2/2) | 0% (0/7) | 100% (2/2) | 15.2 | 58.3 | 2199 | gemini-3.5-flash-lite |
+| 2026-11-25 | `9129bd7` | smoke | multi | hybrid | 9 | 100% (5/5) | 50% (1/2) | 100% (8/8) | 100% (2/2) | 0% (0/7) | 100% (2/2) | 8.7 | 35.1 | 2191 | gemini-3.5-flash-lite |
 
 ### Notes on the runs
 - **2026-11-24, Phase 3 baseline (plain RAG, one Gemini call).**
@@ -70,3 +71,15 @@ uv run parakh eval --subset smoke --engine agent --wait-for-quota   # the ADK ag
   - **Tokens:** 2,199 a question, against 6,576 (agent) and 8,881 (RAG). A figure question takes about 1,300 tokens: the planner names only the figures needed and neither call resends tool results. A passage question takes about 5,700 (10 passages).
   - **Speed:** p50 15.2 s against the agent's 18.0 s and RAG's 9.0 s: two calls in sequence. p95 58.3 s is fig-02 waiting out a per-minute 429.
   - **Default:** stays `--engine rag`. Multi ties RAG on every score and uses a quarter of the tokens, but takes longer per question. The Phase 4 caveat holds: all three engines ran on the weakest free model.
+- **2026-11-25, Phase 6: the same multi-agent run, now traced (`9129bd7`).** Same model and eval set as the Phase 5 row, the next day's quota. Every question's steps went to the `spans` table, and `parakh stats` read the numbers below from there.
+  - **Answers:** unchanged by tracing: numbers 5/5, passages 1/2 (psg-02 fails as before), refusals 2/2, no false refusals. Citations 8/8 against 9/9: one fewer citation was made, and every one passed.
+  - **Speed:** p50 8.7 s and p95 35.1 s, against 15.2 s and 58.3 s the day before. Tracing adds no model calls, so this is Gemini's latency on the day. The traces show where a slow question spends its time: in psg-01's trace, 10.1 of 13.1 s is the `retrieve` node, the embedding model loading on the run's first passage lookup; its two model calls took 1.6 s and 1.4 s.
+  - **From the traces (`parakh stats`, smoke questions plus single `parakh ask` runs):**
+
+    | engine | questions | p50 s | p95 s | calls/q | tokens/q | out tokens/s | $/q |
+    |---|---|---|---|---|---|---|---|
+    | multi | 9 | 8.7 | 35.1 | 1.78 | 2191 | 23 | 0.0011 |
+    | agent | 1 | 3.2 | 3.2 | 2.00 | 4431 | 34 | 0.0016 |
+    | rag | 1 | 19.0 | 19.0 | 1.00 | 8373 | 9 | 0.0028 |
+
+    Cost is Gemini's paid list price ($0.30 in, $2.50 out per million tokens); the free key cost nothing. A multi answer costs about a third of a RAG answer, because it sends a quarter of the tokens. Output tokens per second are low on every engine because answers are short (100-150 tokens) and most of a call's time is reading the prompt. The agent and RAG rows are one question each: not a comparison.

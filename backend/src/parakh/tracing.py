@@ -12,12 +12,13 @@ import logging
 import statistics
 from collections import defaultdict
 from collections.abc import Callable, Sequence
-from datetime import UTC, datetime
+from contextvars import ContextVar
+from datetime import UTC, datetime, time
 
 from opentelemetry import trace
-from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
+from opentelemetry.sdk.trace import ReadableSpan, SpanProcessor, TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor, SpanExporter, SpanExportResult
-from sqlalchemy import func, insert, select
+from sqlalchemy import Integer, func, insert, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
@@ -25,6 +26,11 @@ from parakh.db import Span, get_engine
 
 log = logging.getLogger(__name__)
 tracer = trace.get_tracer("parakh")
+
+# Set by the API for the request it is serving. Context variables follow the request into the
+# worker thread and ADK's tasks (both copy the context), so every step of the answer sees them.
+user_email: ContextVar[str | None] = ContextVar("user_email", default=None)
+on_step: ContextVar[Callable[[ReadableSpan], None] | None] = ContextVar("on_step", default=None)
 
 # List price in USD per million tokens (input, output), from ai.google.dev/gemini-api/docs/pricing
 # on 2026-11-25. The free key costs nothing: this is what the same request would cost on a paid one.
@@ -80,15 +86,28 @@ class PostgresSpanExporter(SpanExporter):
         return SpanExportResult.SUCCESS
 
 
+class Steps(SpanProcessor):
+    """Tells whoever is waiting on an answer (`on_step`) each time one of its steps finishes.
+
+    `on_end` runs in the thread and context that ended the span, so it sees that request's
+    `on_step`; spans from other requests, or with no one waiting, are ignored.
+    """
+
+    def on_end(self, span: ReadableSpan) -> None:
+        if callback := on_step.get():
+            callback(span)
+
+
 def setup() -> None:
     """Send this process's spans, ADK's included, to Postgres. Without it they go nowhere."""
     provider = TracerProvider()
     provider.add_span_processor(BatchSpanProcessor(PostgresSpanExporter(get_engine())))
+    provider.add_span_processor(Steps())
     trace.set_tracer_provider(provider)  # TracerProvider flushes and shuts down at exit
 
 
 def traced(engine: str) -> Callable:
-    """Run an answerer's `ask` inside a root span `ask`, so every step it takes joins one trace.
+    """Run an answerer's `ask` inside a span `ask`, so every step it takes joins one trace.
 
     The span records the question, the engine and, once answered, the model, tokens, calls and
     cost; the answer gets the trace id. An exception marks the span as an error and goes on up.
@@ -101,6 +120,8 @@ def traced(engine: str) -> Callable:
         def run(*args, **kwargs):
             question = signature.bind(*args, **kwargs).arguments["question"]
             attributes = {"parakh.engine": engine, "parakh.question": question}
+            if email := user_email.get():  # asked through the API: whose budget it counts on
+                attributes["parakh.user"] = email
             with tracer.start_as_current_span("ask", attributes=attributes) as span:
                 a = ask(*args, **kwargs)
                 span.set_attributes(
@@ -126,11 +147,27 @@ def traced(engine: str) -> Callable:
 
 
 def recent(session: Session, n: int = 10, engine: str | None = None) -> list[Span]:
-    """The last `n` questions asked (their root `ask` spans), newest first."""
-    query = select(Span).where(Span.parent_id.is_(None), Span.name == "ask")
+    """The last `n` questions asked (their `ask` spans), newest first."""
+    # Not "parent_id is null": through the API, `ask` sits under FastAPI's `POST /ask` span.
+    query = select(Span).where(Span.name == "ask")
     if engine:
         query = query.where(Span.attributes["parakh.engine"].astext == engine)
     return list(session.scalars(query.order_by(Span.start_time.desc()).limit(n)))
+
+
+def tokens_today(session: Session, email: str) -> int:
+    """Model tokens (prompt + output) this user's questions have used since 00:00 UTC."""
+    tokens = Span.attributes["parakh.prompt_tokens"].astext.cast(Integer) + Span.attributes[
+        "parakh.output_tokens"
+    ].astext.cast(Integer)
+    midnight = datetime.combine(datetime.now(UTC).date(), time(), UTC)
+    return session.scalar(
+        select(func.coalesce(func.sum(tokens), 0)).where(
+            Span.name == "ask",
+            Span.attributes["parakh.user"].astext == email,
+            Span.start_time >= midnight,
+        )
+    )
 
 
 def tree(session: Session, trace_id: str) -> list[tuple[int, Span]]:
@@ -165,7 +202,7 @@ def model_ms(session: Session, trace_ids: list[str]) -> float:
 
 
 def stats(asks: list[Span], model_ms: float) -> dict[str, str]:
-    """Request metrics from root `ask` spans; `model_ms` is the model time of the answered ones."""
+    """Request metrics from `ask` spans; `model_ms` is the model time of the answered ones."""
     answered = [s for s in asks if s.status != "ERROR"]
     if not answered:
         return {"questions": str(len(asks)), "errors": str(len(asks))}

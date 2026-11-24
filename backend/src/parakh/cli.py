@@ -65,6 +65,193 @@ def ingest() -> None:
             typer.echo(f"embedded {done}/{todo} chunks")
 
 
+@app.command()
+def ask(
+    question: str,
+    mode: str = typer.Option("hybrid", help="Passage search: hybrid or vector."),
+) -> None:
+    """Answer a question from the filings, citing a source for every claim."""
+    from sqlalchemy.orm import Session
+
+    from parakh.answer import ask as answer
+    from parakh.answer import make_client, show_value
+    from parakh.config import get_settings
+    from parakh.db import get_engine
+    from parakh.embed import Embedder
+    from parakh.figures import PERIOD_LABELS
+
+    settings = get_settings()
+    if not settings.gemini_api_key:
+        typer.echo("set GEMINI_API_KEY in .env (a key from Google AI Studio)")
+        raise typer.Exit(1)
+    # Questions are embedded one at a time, which gains nothing from the iGPU, and the GPU
+    # plugin sometimes fails mid-run (CL_OUT_OF_RESOURCES). CPU vectors match (cosine 0.9999).
+    embedder = Embedder(settings.embedding_model_dir, "CPU")
+    client = make_client(settings.gemini_api_key)
+    with Session(get_engine()) as session:
+        a = answer(session, embedder, client, question, model=settings.answer_model, mode=mode)
+
+    typer.echo(a.text)
+    if a.figures:
+        typer.echo("\nFigures:")
+        for f in a.figures:
+            typer.echo(
+                f"  {f.symbol} FY{f.fiscal_year % 100} {f.statement}: {f.label}, "
+                f"{PERIOD_LABELS[f.period]}: {show_value(f)}"
+            )
+    if a.not_found:
+        typer.echo("\nNot found in the filings:")
+        for item in a.not_found:
+            typer.echo(f"  - {item}")
+    typer.echo("\nSources:")
+    for s in a.sources:
+        if s.passage:
+            p = s.passage
+            typer.echo(
+                f"  [{s.id}] {p.symbol} FY{p.fiscal_year % 100} annual report, page "
+                f'{p.page}: "{s.quote}"  {p.source_url}#page={p.page}'
+            )
+        else:
+            f = s.figure
+            typer.echo(
+                f"  [{s.id}] {f.symbol} FY{f.fiscal_year % 100} {f.statement} XBRL "
+                f"{f.concept}  {f.source_url}"
+            )
+    typer.echo(
+        f"\n{a.model_version}, {a.prompt_tokens} + {a.output_tokens} tokens, {a.seconds:.1f} s"
+    )
+
+
+@app.command(name="eval")
+def eval_(
+    subset: str = typer.Option("all", help="all, or a tag such as smoke"),
+    mode: str = typer.Option("hybrid", help="Passage search: hybrid or vector."),
+    retrieval_only: bool = typer.Option(
+        False, "--retrieval-only", help="Score passage retrieval only; no Gemini calls."
+    ),
+) -> None:
+    """Run the eval set (backend/evals/v0.jsonl) and print a row for docs/EVALS.md."""
+    import datetime
+    import json
+    import subprocess
+    import time
+
+    from google.genai.errors import APIError
+    from sqlalchemy.orm import Session
+
+    from parakh import evals
+    from parakh.answer import ask as answer
+    from parakh.answer import make_client
+    from parakh.config import get_settings
+    from parakh.db import get_engine
+    from parakh.embed import Embedder
+    from parakh.question import parse
+    from parakh.retrieval import embed_question, search_passages
+
+    settings = get_settings()
+    if not retrieval_only and not settings.gemini_api_key:
+        typer.echo("set GEMINI_API_KEY in .env, or pass --retrieval-only")
+        raise typer.Exit(1)
+    cases = evals.load(subset=subset)
+    # Questions are embedded one at a time, which gains nothing from the iGPU, and the GPU
+    # plugin sometimes fails mid-run (CL_OUT_OF_RESOURCES). CPU vectors match (cosine 0.9999).
+    embedder = Embedder(settings.embedding_model_dir, "CPU")
+    client = None if retrieval_only else make_client(settings.gemini_api_key)
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    log = settings.data_dir / "evals" / f"{stamp}-{subset}-{mode}.jsonl"
+    log.parent.mkdir(exist_ok=True)
+
+    results = []
+    with Session(get_engine()) as session, log.open("w") as out:
+        for case in cases:
+            r = evals.Result(case)
+            q = case["question"]
+            if retrieval_only:
+                if case["kind"] == "passage":
+                    scope = parse(q)
+                    found = search_passages(
+                        session,
+                        embed_question(embedder, q),
+                        q,
+                        symbols=scope.symbols or None,
+                        years=scope.years or None,
+                        mode=mode,
+                    )
+                    r.hit = evals.gold_pages(session, [p.chunk_id for p in found], case["gold"])
+            else:
+                # The client already retries 429/5xx for about 2.5 minutes. When Gemini stays
+                # overloaded longer, pause and try the question again, then record it as an
+                # error (scored as a failure) rather than lose the whole run.
+                for attempt in range(3):
+                    try:
+                        a = answer(
+                            session, embedder, client, q, model=settings.answer_model, mode=mode
+                        )
+                        break
+                    except APIError as e:
+                        if e.code == 429 and "PerDay" in str(e):  # waiting won't help today
+                            typer.echo(f"{case['id']}  daily Gemini quota used up; stopping")
+                            raise typer.Exit(2) from e
+                        typer.echo(f"{case['id']}  Gemini error {e.code}, attempt {attempt + 1}")
+                        time.sleep(120)
+                else:
+                    r.correct, r.error = False, True
+                    out.write(json.dumps({"id": case["id"], "error": True}) + "\n")
+                    results.append(r)
+                    typer.echo(f"{case['id']}  ERROR (counted as a failure)")
+                    continue
+                r.answer, r.correct = a, evals.correct(session, case, a)
+                r.citations = evals.citation_checks(a)
+                if case["kind"] == "passage":
+                    r.hit = evals.gold_pages(session, a.retrieved, case["gold"])
+                out.write(
+                    json.dumps(
+                        {
+                            "id": case["id"],
+                            "correct": r.correct,
+                            "hit": r.hit,
+                            "citations": r.citations,
+                            "text": a.text,
+                            "not_found": a.not_found,
+                            "sources": [s.id for s in a.sources],
+                            "bad_ids": a.bad_ids,
+                            "seconds": round(a.seconds, 1),
+                            "model": a.model_version,
+                        }
+                    )
+                    + "\n"
+                )
+            results.append(r)
+            mark = {True: "pass", False: "FAIL", None: "-"}
+            typer.echo(f"{case['id']}  answer {mark[r.correct]}  retrieval {mark[r.hit]}")
+
+    scores = evals.summary(results)
+    commit = subprocess.run(
+        ["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True
+    ).stdout.strip()
+    cols = [
+        "n",
+        "numeric",
+        "passage",
+        "citation support",
+        "refusal",
+        "false refusal",
+        "retrieval hit@10",
+        "p50 s",
+        "p95 s",
+        "tokens/q",
+        "model",
+    ]
+    typer.echo("\n| date | commit | subset | search | " + " | ".join(cols) + " |")
+    typer.echo(
+        f"| {datetime.date.today()} | `{commit}` | {subset} | {mode} | "
+        + " | ".join(scores.get(c, "-") for c in cols)
+        + " |"
+    )
+    if not retrieval_only:
+        typer.echo(f"\nper-question log: {log}")
+
+
 @app.callback()
 def main() -> None:
     # Forces Typer into multi-command mode so `parakh version` stays a subcommand.

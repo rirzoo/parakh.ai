@@ -119,7 +119,7 @@ Current state of the system. Edited in place as it changes.
 **Untrusted text:** passages now reach a model that can call tools. The tools only read, the instruction says tool results are data, and the cap limits how many calls a planted instruction could trigger.
 
 ## Evals
-`parakh eval` runs every question in `backend/evals/v0.jsonl` through `answer.ask()` and scores the answers in code (`evals.py`), with no model judging a model. What each kind and column means is in `docs/EVALS.md`.
+`parakh eval` runs every question in `backend/evals/v0.jsonl` through `answer.ask()`, or `agent.ask()` with `--engine agent`, and scores the answers in code (`evals.py`), with no model judging a model. What each kind and column means is in `docs/EVALS.md`.
 - **Gold answers** are stored in the eval file, not looked up at run time, so a parser bug that changed `xbrl_facts` would show up as a failure instead of moving the target.
 - **Numbers in prose:** `rupee_amounts()` reads every number in the answer, scaling `crore` by 10^7 and `lakh crore` by 10^12, so "Rs 2,67,021 crore" and "Rs 2.67 lakh crore" both compare with the rupee value in `xbrl_facts`. A match is within 0.5%.
 - **Retrieval hit@10** is scored from the chunk ids `ask()` retrieved, or with `--retrieval-only` from the same parse-and-search steps without the Gemini call.

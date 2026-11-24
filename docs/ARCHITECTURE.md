@@ -16,7 +16,7 @@ Current state of the system. Edited in place as it changes.
 | `backend/src/parakh/chunking.py` | `chunk_pdf()`: annual-report PDF → passages of up to 2,000 characters, each on one page and tagged with the section heading it sits under |
 | `backend/src/parakh/embed.py` | `Embedder`: runs `mxbai-embed-large-v1` (int8 OpenVINO model in `data/models/`) on the iGPU, returns 768-number unit vectors; `QUERY_PREFIX` for questions |
 | `backend/src/parakh/ingest.py` | `ingest()`: loads manifest files not yet in `documents`, one transaction per file; `embed_missing()`: embeds chunks whose `embedding` is NULL, a batch at a time; `COMPANIES` holds each symbol's display name and sector |
-| `backend/src/parakh/retrieval.py` | `search_passages()`: the annual-report passages nearest a question's embedding, optionally limited to some companies and fiscal years; `embed_question()` adds the model's query prefix |
+| `backend/src/parakh/retrieval.py` | `search_passages()`: the annual-report passages that best match a question (vector, full-text, or both fused with RRF), optionally limited to some companies and fiscal years; `embed_question()` adds the model's query prefix |
 | `backend/alembic.ini`, `backend/migrations/` | Alembic migrations; `env.py` takes the URL from `Settings` and diffs against `parakh.db.Base.metadata` |
 | `docker-compose.yml` | Local Postgres 17 + pgvector (`db` service) |
 | `.env.example` | Template for `.env` (gitignored): DB credentials and `DATABASE_URL` |
@@ -63,11 +63,17 @@ Current state of the system. Edited in place as it changes.
 - **Questions** (Phase 3) must start with `QUERY_PREFIX` ("Represent this sentence for searching relevant passages: ") and use the same model file; changing the model means re-embedding every chunk.
 
 ## Retrieval
-`search_passages(session, query_vec, symbols=, years=, k=)` returns the `k` chunks closest to the question, best first, each with its company, fiscal year, page, section, text and source URL. The question is embedded with the same model file as the passages, prefixed with `QUERY_PREFIX` (`embed_question()`).
-- **Distance:** cosine distance (pgvector `<=>`). Every vector has length 1, so it ranks the same as the dot product.
+`search_passages(session, query_vec, question, symbols=, years=, k=, mode=)` returns the `k` best chunks for a question, best first, each with its company, fiscal year, page, section, text and source URL. `symbols` and `years` limit the search (None means all). The question is embedded with the same model file as the passages, prefixed with `QUERY_PREFIX` (`embed_question()`).
+
+**`mode="vector"`** (`vector_search()`): cosine distance (pgvector `<=>`) between the question's and each chunk's embedding. Every vector has length 1, so it ranks the same as the dot product.
 - **Unfiltered:** served by the HNSW index (approximate). The index hands back at most `hnsw.ef_search` rows (default 40), so the query sets it to `k` when `k` is larger (`SET LOCAL`, one transaction).
 - **Filtered by company or year:** the index would walk its ~40 nearest candidates and filter afterwards, often returning fewer than `k` rows. Instead the matching rows go into a `MATERIALIZED` CTE, which has no index, and are compared exactly. Even all 21,329 chunks take about 0.1 s.
-- **Speed:** a question takes about 0.5 s (embedding included) once the model is loaded; loading compiles four input widths, about 10 s.
+
+**Full text** (`text_search()`): Postgres full-text search on the generated `tsv` column (GIN index). `plainto_tsquery('english', question)` stems the words and drops stopwords but joins them with AND, which a whole question almost never satisfies, so `&` is swapped for `|` (any word matches). `ts_rank_cd` ranks chunks with more of the words, closer together, higher. It has no IDF: a common word (`export`) can outweigh a rare one (`Nexperia`).
+
+**`mode="hybrid"`** (default): the top 50 from each, merged with Reciprocal Rank Fusion (`rrf()`): each list gives a chunk `1/(60 + rank)`, and chunks are sorted by the sum. Only ranks are used, so a cosine distance never has to be compared with a `ts_rank_cd` score; a chunk both lists like beats one that only tops one list. Vector search catches meaning ("supply problems" → "chip shortage"); full text catches exact names and terms the embedding blurs.
+
+**Speed:** a question takes about 0.5 s to embed and 0.1 s to search (hybrid) once the model is loaded; loading compiles four input widths, about 10 s.
 
 ## Data model
 One Postgres database holds passages, vectors and figures, so a cited passage and a reported number can be checked against each other in SQL.

@@ -45,6 +45,8 @@ uv run parakh eval --subset smoke --engine agent --wait-for-quota   # the ADK ag
 | 2026-11-24 | `de5e27d` | smoke | rag | hybrid | 9 | 100% (5/5) | 100% (2/2) | 100% (14/14) | 100% (2/2) | 0% (0/7) | 100% (2/2) | 7.5 | 14.2 | 8886 | gemini-3.5-flash-lite |
 | 2026-11-24 | `d009fef` | all | rag | vector | 30 | - | - | - | - | - | 88% (7/8) | - | - | - | - |
 | 2026-11-24 | `d009fef` | all | rag | hybrid | 30 | - | - | - | - | - | 88% (7/8) | - | - | - | - |
+| 2026-11-24 | `e739b56` | smoke | agent | hybrid | 9 | 100% (5/5) | 50% (1/2) | 90% (9/10) | 100% (2/2) | 0% (0/7) | 100% (2/2) | 18.0 | 266.3 | 6576 | gemini-3.5-flash-lite |
+| 2026-11-24 | `e739b56` | smoke | rag | hybrid | 9 | 100% (5/5) | 50% (1/2) | 100% (13/13) | 100% (2/2) | 0% (0/7) | 100% (2/2) | 9.0 | 42.0 | 8881 | gemini-3.5-flash-lite |
 
 ### Notes on the runs
 - **2026-11-24, Phase 3 baseline (plain RAG, one Gemini call).**
@@ -52,3 +54,11 @@ uv run parakh eval --subset smoke --engine agent --wait-for-quota   # the ADK ag
   - **Why only smoke:** the free tier allows 20 Gemini requests per model per day. `gemini-3.5-flash` used its 20 on the first attempts (all 6 figure questions it answered were right). `gemini-3.7-flash` and `gemini-3.8-flash` answered 503 "high demand" for minutes at a time. Two flash-lite smoke runs were lost to an iGPU crash (fixed in `de5e27d`: questions now embed on the CPU). The full 30, and an answer-level vector vs hybrid comparison, wait for a paid key or another day's quota.
   - **Retrieval, vector vs hybrid (`d009fef`):** tied at 7/8. Both miss psg-05 (Wipro's voluntary attrition: the figure sits in a table of numbers on page 58). In one earlier hybrid run psg-01 (TCS attrition) also fell out of the top 10: with OR matching and no IDF, words found in every TCS chunk ("TCS", "services") swamp the rare one ("attrition"). Moving full text to BM25 is the next lever.
   - **Speed:** p50 7.5 s and p95 14.2 s per question, mostly the Gemini call; about 8,900 tokens per question, mostly the numbered sources (10 passages plus 33 headline figures per company and year named).
+- **2026-11-24, Phase 4: the ADK agent against plain RAG (`e739b56`).** Both smoke runs used the same day's quota, the same model and the same code.
+  - **Answers:** a tie on numbers (5/5), passages (1/2) and refusals (2/2), with no false refusals. Both fail psg-02 the same way: they cite the right page but say the report doesn't give the Nexperia freeze's effect on Hero itself.
+  - **Citations:** the agent is worse, 9/10 against 13/13. Its one failure is a psg-02 passage quote that isn't word for word in the passage. Every agent claim named a source (no uncited claims) and no id was invented.
+  - **Speed:** agent p50 18.0 s against 9.0 s, from at least two model calls per question instead of one. The p95 values (266 s and 42 s) are mostly the client's backoff on per-minute 429s: fig-01 and fig-02 waited in the agent run.
+  - **Tokens:** the agent used fewer, 6,576 a question against 8,881. It fetches only the figures it asks for, about 4,500 tokens for a figure question, where RAG sends all 33 headline figures. Passage questions cost it more (8,500 to 16,300), because the second call resends the passages.
+  - **Default:** `parakh ask` and `parakh eval` stay on `--engine rag`. The agent doesn't beat it on any score, and its citations are slightly worse. Phase 5's critic (check each quote and number in code, then retry) targets exactly that gap.
+  - **Calls:** no question hit the cap of 5 model calls. The log doesn't count calls per question yet. The whole agent run fit in one day's free quota.
+

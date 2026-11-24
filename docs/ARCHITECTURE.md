@@ -16,6 +16,7 @@ Current state of the system. Edited in place as it changes.
 | `backend/src/parakh/chunking.py` | `chunk_pdf()`: annual-report PDF → passages of up to 2,000 characters, each on one page and tagged with the section heading it sits under |
 | `backend/src/parakh/embed.py` | `Embedder`: runs `mxbai-embed-large-v1` (int8 OpenVINO model in `data/models/`) on the iGPU, returns 768-number unit vectors; `QUERY_PREFIX` for questions |
 | `backend/src/parakh/ingest.py` | `ingest()`: loads manifest files not yet in `documents`, one transaction per file; `embed_missing()`: embeds chunks whose `embedding` is NULL, a batch at a time; `COMPANIES` holds each symbol's display name and sector |
+| `backend/src/parakh/retrieval.py` | `search_passages()`: the annual-report passages nearest a question's embedding, optionally limited to some companies and fiscal years; `embed_question()` adds the model's query prefix |
 | `backend/alembic.ini`, `backend/migrations/` | Alembic migrations; `env.py` takes the URL from `Settings` and diffs against `parakh.db.Base.metadata` |
 | `docker-compose.yml` | Local Postgres 17 + pgvector (`db` service) |
 | `.env.example` | Template for `.env` (gitignored): DB credentials and `DATABASE_URL` |
@@ -60,6 +61,13 @@ Current state of the system. Edited in place as it changes.
 - **Speed:** texts are tokenized, sorted by token count and run 16 at a time. Each batch is padded up to the smallest of four widths (128, 256, 384, 512 tokens) that fits its longest text; one model is compiled per width (about 9 s in all), each with a few requests in flight, and results are read in the main thread. That gives 800–1,000 passages a minute in short tests and about 680 sustained, against about 490 with everything padded to 512. Padding is masked out, so it doesn't change the vectors (cosine ≥ 0.997). Letting every batch have its own width (dynamic shapes) made the GPU plugin compile kernels for each new shape, which was several times slower, and reading its output buffers crashed the process.
 - **Limit:** the model reads at most 512 tokens. About 8% of chunks are longer (mostly number-dense tables, about 1.5 characters a token) and are embedded from their first 512 tokens; their full text is still stored and found by full-text search.
 - **Questions** (Phase 3) must start with `QUERY_PREFIX` ("Represent this sentence for searching relevant passages: ") and use the same model file; changing the model means re-embedding every chunk.
+
+## Retrieval
+`search_passages(session, query_vec, symbols=, years=, k=)` returns the `k` chunks closest to the question, best first, each with its company, fiscal year, page, section, text and source URL. The question is embedded with the same model file as the passages, prefixed with `QUERY_PREFIX` (`embed_question()`).
+- **Distance:** cosine distance (pgvector `<=>`). Every vector has length 1, so it ranks the same as the dot product.
+- **Unfiltered:** served by the HNSW index (approximate). The index hands back at most `hnsw.ef_search` rows (default 40), so the query sets it to `k` when `k` is larger (`SET LOCAL`, one transaction).
+- **Filtered by company or year:** the index would walk its ~40 nearest candidates and filter afterwards, often returning fewer than `k` rows. Instead the matching rows go into a `MATERIALIZED` CTE, which has no index, and are compared exactly. Even all 21,329 chunks take about 0.1 s.
+- **Speed:** a question takes about 0.5 s (embedding included) once the model is loaded; loading compiles four input widths, about 10 s.
 
 ## Data model
 One Postgres database holds passages, vectors and figures, so a cited passage and a reported number can be checked against each other in SQL.

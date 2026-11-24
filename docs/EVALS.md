@@ -39,3 +39,13 @@ uv run parakh eval --retrieval-only --mode vector    # passage retrieval only, n
 
 | date | commit | subset | search | n | numeric | passage | citation support | refusal | false refusal | retrieval hit@10 | p50 s | p95 s | tokens/q | model |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 2026-11-24 | `de5e27d` | smoke | hybrid | 9 | 100% (5/5) | 100% (2/2) | 100% (14/14) | 100% (2/2) | 0% (0/7) | 100% (2/2) | 7.5 | 14.2 | 8886 | gemini-3.5-flash-lite |
+| 2026-11-24 | `d009fef` | all | vector | 30 | - | - | - | - | - | 88% (7/8) | - | - | - | - |
+| 2026-11-24 | `d009fef` | all | hybrid | 30 | - | - | - | - | - | 88% (7/8) | - | - | - | - |
+
+### Notes on the runs
+- **2026-11-24, Phase 3 baseline (plain RAG, one Gemini call).**
+  - **Smoke, hybrid (`de5e27d`):** the first answer baseline. It was scored with the looser passage rule (a gold page cited was enough). psg-02 passed that way while its answer said the sources don't cover how the Nexperia freeze affected Hero, only that the industry was short of chips. `d009fef` now fails such answers. Re-scored from the saved answers under the new rule, passage is **50% (1/2)**; every other column is unchanged.
+  - **Why only smoke:** the free tier allows 20 Gemini requests per model per day. `gemini-3.5-flash` used its 20 on the first attempts (all 6 figure questions it answered were right). `gemini-3.7-flash` and `gemini-3.8-flash` answered 503 "high demand" for minutes at a time. Two flash-lite smoke runs were lost to an iGPU crash (fixed in `de5e27d`: questions now embed on the CPU). The full 30, and an answer-level vector vs hybrid comparison, wait for a paid key or another day's quota.
+  - **Retrieval, vector vs hybrid (`d009fef`):** tied at 7/8. Both miss psg-05 (Wipro's voluntary attrition: the figure sits in a table of numbers on page 58). In one earlier hybrid run psg-01 (TCS attrition) also fell out of the top 10: with OR matching and no IDF, words found in every TCS chunk ("TCS", "services") swamp the rare one ("attrition"). Moving full text to BM25 is the next lever.
+  - **Speed:** p50 7.5 s and p95 14.2 s per question, mostly the Gemini call; about 8,900 tokens per question, mostly the numbered sources (10 passages plus 33 headline figures per company and year named).

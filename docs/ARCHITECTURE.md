@@ -17,6 +17,8 @@ Current state of the system. Edited in place as it changes.
 | `backend/src/parakh/embed.py` | `Embedder`: runs `mxbai-embed-large-v1` (int8 OpenVINO model in `data/models/`) on the iGPU, returns 768-number unit vectors; `QUERY_PREFIX` for questions |
 | `backend/src/parakh/ingest.py` | `ingest()`: loads manifest files not yet in `documents`, one transaction per file; `embed_missing()`: embeds chunks whose `embedding` is NULL, a batch at a time; `COMPANIES` holds each symbol's display name and sector |
 | `backend/src/parakh/retrieval.py` | `search_passages()`: the annual-report passages that best match a question (vector, full-text, or both fused with RRF), optionally limited to some companies and fiscal years; `embed_question()` adds the model's query prefix |
+| `backend/src/parakh/question.py` | `parse()`: the companies, fiscal years and statement (standalone/consolidated) a question names, by pattern matching |
+| `backend/src/parakh/figures.py` | `get_figure()`: one reported figure from `xbrl_facts` by company, FY, statement, concept and period; `headline_figures()`: the fixed `HEADLINE` set for some companies and years |
 | `backend/alembic.ini`, `backend/migrations/` | Alembic migrations; `env.py` takes the URL from `Settings` and diffs against `parakh.db.Base.metadata` |
 | `docker-compose.yml` | Local Postgres 17 + pgvector (`db` service) |
 | `.env.example` | Template for `.env` (gitignored): DB credentials and `DATABASE_URL` |
@@ -72,6 +74,13 @@ Current state of the system. Edited in place as it changes.
 **Full text** (`text_search()`): Postgres full-text search on the generated `tsv` column (GIN index). `plainto_tsquery('english', question)` stems the words and drops stopwords but joins them with AND, which a whole question almost never satisfies, so `&` is swapped for `|` (any word matches). `ts_rank_cd` ranks chunks with more of the words, closer together, higher. It has no IDF: a common word (`export`) can outweigh a rare one (`Nexperia`).
 
 **`mode="hybrid"`** (default): the top 50 from each, merged with Reciprocal Rank Fusion (`rrf()`): each list gives a chunk `1/(60 + rank)`, and chunks are sorted by the sum. Only ranks are used, so a cosine distance never has to be compared with a `ts_rank_cd` score; a chunk both lists like beats one that only tops one list. Vector search catches meaning ("supply problems" → "chip shortage"); full text catches exact names and terms the embedding blurs.
+
+**Scope of a question** (`question.parse()`): plain regexes, no model call. A miss only widens the search.
+- **Companies:** symbols and common names (`ALIASES`: "Infosys", "HCL Tech", "Royal Enfield"…). `mahindra` alone means M&M unless "Tech" comes before it. With no company named, "IT companies" or "auto makers" selects that sector; otherwise every company.
+- **Fiscal years**, labelled by the year they end: `FY26`, `FY 2026`, `2025-26` (only when the second year follows the first), `fiscal 2026`, `March 31, 2026`. None found means every year.
+- **Statement:** standalone if the question says "standalone", else consolidated (what analysts usually mean).
+
+**Figures** (`figures.py`): `get_figure(session, symbol, fiscal_year, statement, concept, period)` reads one row of `xbrl_facts`. `period` maps to the filing's context: `year` → `FourD` (Apr–Mar), `quarter` → `OneD` (Jan–Mar), `year_end` → `OneI` (31 March). `headline_figures()` returns the fixed `HEADLINE` list (33 concept/period pairs: revenue, expenses, profit, EPS, cash flows, dividends paid, balance-sheet totals) for the companies and years a question names, in one query. Standalone filings have no "attributable to owners" line, so they give 32 of the 33. Values stay as filed: rupees, or rupees per share for EPS.
 
 **Speed:** a question takes about 0.5 s to embed and 0.1 s to search (hybrid) once the model is loaded; loading compiles four input widths, about 10 s.
 

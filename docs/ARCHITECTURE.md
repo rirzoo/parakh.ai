@@ -95,7 +95,7 @@ Current state of the system. Edited in place as it changes.
 4. **Structured reply:** `response_schema=Reply` (a Pydantic model) makes Gemini return JSON with `text`, `citations` (passage id + quote), `figures` (ids) and `not_found`. `temperature=0` keeps runs comparable.
 5. **Mapping back:** the `[n]` markers in the text plus the cited ids are looked up in the numbered sources. `Answer.figures` holds the `xbrl_facts` rows the model named, so a figure's value is never the model's own text. Ids that were never given go to `bad_ids` (an invented citation). `Answer` also records the retrieved chunk ids, the model version, tokens and seconds, which `parakh eval` scores.
 
-**Model and key:** `Settings.answer_model` (default `gemini-flash-latest`) and `GEMINI_API_KEY` from Google AI Studio. The client retries 429 and 5xx responses up to 6 times with exponential backoff (5 s up to 60 s), so free-tier rate limits slow a run down instead of failing it.
+**Model and key:** `Settings.answer_model` (default `gemini-3.5-flash`) and `GEMINI_API_KEY` from Google AI Studio. The client retries 429 and 5xx responses up to 6 times with exponential backoff (5 s up to 60 s), so free-tier rate limits slow a run down instead of failing it.
 
 **Untrusted text:** passage text comes from PDFs anyone could have written into, and it goes straight into the prompt. The only guard so far is the instruction to treat it as data. The deterministic checks (does the quote exist in the passage, does the number match `xbrl_facts`) are measured by `parakh eval` and move into the critic in Phase 5.
 
@@ -105,6 +105,7 @@ Current state of the system. Edited in place as it changes.
 - **Numbers in prose:** `rupee_amounts()` reads every number in the answer, scaling `crore` by 10^7 and `lakh crore` by 10^12, so "Rs 2,67,021 crore" and "Rs 2.67 lakh crore" both compare with the rupee value in `xbrl_facts`. A match is within 0.5%.
 - **Retrieval hit@10** is scored from the chunk ids `ask()` retrieved, or with `--retrieval-only` from the same parse-and-search steps without the Gemini call.
 - Every answer of a full run goes to `data/evals/` as JSON lines.
+- **Gemini errors:** if a question still fails after the client's own retries (Gemini returning 503 "high demand" for minutes is common on the free tier), the run waits 2 minutes and tries it again, twice. After that it is recorded as an error and scored as a wrong answer, so one bad spell doesn't lose a 30-question run.
 
 ## Data model
 One Postgres database holds passages, vectors and figures, so a cited passage and a reported number can be checked against each other in SQL.

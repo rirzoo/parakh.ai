@@ -118,6 +118,7 @@ class Result:
     answer: Answer | None = None
     correct: bool | None = None
     citations: list[bool] = field(default_factory=list)
+    error: bool = False  # Gemini kept failing; scored as a wrong answer
 
 
 def pct(part: int, whole: int) -> str:
@@ -126,17 +127,19 @@ def pct(part: int, whole: int) -> str:
 
 def summary(results: list[Result]) -> dict[str, str]:
     """The scores, as the strings that go into docs/EVALS.md."""
-    by_kind: dict[str, list[Result]] = {}
-    for r in results:
-        by_kind.setdefault(r.case["kind"], []).append(r)
     hits = [r.hit for r in results if r.hit is not None]
-    out = {"n": str(len(results)), "retrieval hit@10": pct(sum(hits), len(hits))}
-    answered = [r for r in results if r.answer]
+    errors = sum(r.error for r in results)
+    out = {
+        "n": f"{len(results)}" + (f" ({errors} errors)" if errors else ""),
+        "retrieval hit@10": pct(sum(hits), len(hits)),
+    }
+    scored = [r for r in results if r.correct is not None]  # errors count as wrong
+    answered = [r for r in scored if r.answer]
     if not answered:
         return out
 
     def score(kinds):
-        rs = [r for r in answered if r.case["kind"] in kinds]
+        rs = [r for r in scored if r.case["kind"] in kinds]
         return pct(sum(r.correct for r in rs), len(rs))
 
     checks = [c for r in answered for c in r.citations]

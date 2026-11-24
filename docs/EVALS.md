@@ -31,6 +31,7 @@ uv run parakh eval --retrieval-only --mode vector    # passage retrieval only, n
 - **p50 s / p95 s:** seconds per question, retrieval and the Gemini call included (the embedding model is loaded once per run, outside this).
 - **tokens/q:** mean prompt + output (including thinking) tokens per question.
 - **model:** the model version Gemini reported.
+- **n:** questions run. "(k errors)" means Gemini kept failing on k of them (still overloaded after the client's retries and two more tries two minutes apart); each counts as a wrong answer.
 - Cost is not a column yet: runs use the free tier. Token counts are kept so it can be computed.
 
 ## Runs

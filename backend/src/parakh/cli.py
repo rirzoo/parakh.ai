@@ -132,7 +132,9 @@ def eval_(
     import datetime
     import json
     import subprocess
+    import time
 
+    from google.genai.errors import APIError
     from sqlalchemy.orm import Session
 
     from parakh import evals
@@ -173,7 +175,24 @@ def eval_(
                     )
                     r.hit = evals.gold_pages(session, [p.chunk_id for p in found], case["gold"])
             else:
-                a = answer(session, embedder, client, q, model=settings.answer_model, mode=mode)
+                # The client already retries 429/5xx for about 2.5 minutes. When Gemini stays
+                # overloaded longer, pause and try the question again, then record it as an
+                # error (scored as a failure) rather than lose the whole run.
+                for attempt in range(3):
+                    try:
+                        a = answer(
+                            session, embedder, client, q, model=settings.answer_model, mode=mode
+                        )
+                        break
+                    except APIError as e:
+                        typer.echo(f"{case['id']}  Gemini error {e.code}, attempt {attempt + 1}")
+                        time.sleep(120)
+                else:
+                    r.correct, r.error = False, True
+                    out.write(json.dumps({"id": case["id"], "error": True}) + "\n")
+                    results.append(r)
+                    typer.echo(f"{case['id']}  ERROR (counted as a failure)")
+                    continue
                 r.answer, r.correct = a, evals.correct(session, case, a)
                 r.citations = evals.citation_checks(a)
                 if case["kind"] == "passage":

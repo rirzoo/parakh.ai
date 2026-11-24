@@ -1,8 +1,8 @@
 """The Phase 5 answerer: a planner, retrievers and an answerer, wired as an ADK `Workflow` graph.
 
 ```
-START → planner → split → retrieve (one worker per task) → gather → answerer
-                    └──────────────→ refuse ←─────────────────┘
+START → planner → split → retrieve (one worker per task) → gather → answerer → critic
+                    └──────────────→ refuse ←─────────────────┘          ↑ "retry" ┘
 ```
 `split` and `gather` take the route to `refuse` when there is nothing to look up or to read.
 - **planner** (model call): splits the question into retrieval tasks, and lists what the filings
@@ -11,13 +11,17 @@ START → planner → split → retrieve (one worker per task) → gather → an
 - **gather** (code): numbers the rows found, as Phase 4 does in session state under "sources",
   and writes the answerer's message: the question and the numbered sources.
 - **answerer** (model call): fills `AgentReply` from those sources only.
+- **critic** (code): checks the draft (`critic.check`) and sends it back once with the
+  problems listed; the answerer drafts at most `MAX_DRAFTS` times.
 - **refuse** (code): answers "not found" with no second model call when there is nothing to read.
 
 Only local work runs in parallel: model calls stay one at a time, under the free tier's per-minute
-limit. ADK's `ParallelAgent` and `LoopAgent` are deprecated in ADK 2 in favour of `Workflow`.
+limit. The critic's retry is a routed edge back to the answerer: ADK 2 deprecates `ParallelAgent`
+and `LoopAgent` in favour of `Workflow`, where fan-out and loops are both parts of the graph.
 """
 
 import asyncio
+import json
 import time
 from typing import Literal
 
@@ -41,9 +45,11 @@ from parakh.agent import (
     loaded_years,
     menu,
     passage_of,
+    source_rows,
     to_answer,
 )
 from parakh.answer import Answer, context
+from parakh.critic import check
 
 
 class Task(BaseModel):
@@ -143,7 +149,30 @@ def gather(ctx: Context, node_input: list[dict]) -> str:
     )
     missing = [m for result in node_input for m in result["missing"]]
     gaps = "\n\nNot reported in the filings: " + "; ".join(missing) if missing else ""
-    return f"Question: {_question(ctx)}\n\nSources:\n{block}{gaps}"
+    ctx.state["message"] = f"Question: {_question(ctx)}\n\nSources:\n{block}{gaps}"
+    return ctx.state["message"]
+
+
+# A draft the critic rejects goes back once: a third draft rarely fixes what a second didn't,
+# and every draft is a model call against the free tier's daily limit.
+MAX_DRAFTS = 2
+
+
+def critic(ctx: Context, node_input: dict) -> str | None:
+    """Check the draft in code; send it back with its problems, or end the run."""
+    drafts = ctx.state.get("drafts", 0) + 1
+    ctx.state["drafts"] = drafts
+    issues = check(AgentReply.model_validate(node_input), source_rows(ctx.state))
+    ctx.state["issues"] = issues
+    if not issues or drafts >= MAX_DRAFTS:
+        return None  # no route set: no edge fires, and the workflow ends with this reply
+    ctx.route = "retry"
+    problems = "\n".join(f"- {i}" for i in issues)
+    return (
+        f"{ctx.state['message']}\n\nYour previous answer:\n{json.dumps(node_input)}\n\n"
+        f"A check of that answer against the sources found these problems:\n{problems}\n"
+        "Answer again from the same sources and fix them. Drop a claim the sources don't support."
+    )
 
 
 def refuse(ctx: Context, node_input) -> None:
@@ -177,6 +206,8 @@ def build_workflow(model: str | BaseLlm, years: list[int]) -> Workflow:
             (split, {"retrieve": retrieve, "refuse": refuse}),
             (retrieve, gather),
             (gather, {"answer": answerer, "refuse": refuse}),
+            (answerer, critic),
+            (critic, {"retry": answerer}),
         ],
     )
 

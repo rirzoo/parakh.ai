@@ -124,25 +124,26 @@ Current state of the system. Edited in place as it changes.
 ## Answering (multi-agent workflow)
 `parakh ask --engine multi "<question>"` calls `multi_agent.ask()`. The work is split between two model calls with a narrow job each, and code in between, wired as an ADK `Workflow` (ADK 2's graph runner; its older `ParallelAgent`, `SequentialAgent` and `LoopAgent` are deprecated in its favour):
 ```
-START → planner → split → retrieve (one worker per task) → gather → answerer
-                    └──────────────→ refuse ←─────────────────┘
+START → planner → split → retrieve (one worker per task) → gather → answerer → critic
+                    └──────────────→ refuse ←─────────────────┘          ↑ "retry" ┘
 ```
-Each node's return value is the next node's input; a node picks among routed edges by setting `ctx.route`.
+Each node's return value is the next node's input; a node picks among routed edges by setting `ctx.route`, and a node that sets none, with only routed edges out, ends the run.
 1. **planner** (`LlmAgent`, no tools, `output_schema=Plan`): turns the question into `tasks` (kind `figures` with symbols, years and concepts, or kind `passages` with a search query) and `not_found` (companies or years not loaded, forecasts, advice). Its instruction carries the same menu as the Phase 4 agent (`agent.menu()`).
 2. **split** (code): routes to `retrieve` with the task list, or to `refuse` when there are no tasks.
 3. **retrieve** (code, `@node(parallel_worker=True)`): ADK runs one worker per task at the same time and joins their outputs into a list. Each worker runs `find_passages()` or `find_figures()` (the lookups behind Phase 4's tools) in a thread, since they block on the database and the embedder; the embedder itself takes one query at a time behind a lock.
 4. **gather** (code): drops duplicate rows, numbers them passages first, saves them in state under `sources` (Phase 4's shape, so `source_rows()` and `to_answer()` work unchanged), and writes the answerer's message: the question, the numbered sources (`answer.context()`, as in plain RAG) and the figures not reported. No rows: route to `refuse`.
 5. **answerer** (`LlmAgent`, no tools, `output_schema=AgentReply`): answers from that message only. An `LlmAgent` node takes its input as the user message, so the filing text never enters an instruction.
-6. **refuse** (code): writes an `AgentReply` with only `not_found`, so a question with nothing to look up costs one model call.
+6. **critic** (code): runs `critic.check()` (below) on the draft against the rows in state. No problems, or `MAX_DRAFTS` (2) drafts made: the run ends. Otherwise it routes back to the answerer with a new message: the same sources, the previous draft as JSON, and the problems, one per line. This loop is a routed edge in the graph, where ADK 1 had `LoopAgent`.
+7. **refuse** (code): writes an `AgentReply` with only `not_found`, so a question with nothing to look up costs one model call.
 
-`ask()` then adds the planner's `not_found` to the reply's and maps it to an `Answer` with `agent.to_answer()`. `Answer.calls` counts the model calls: 2 for an answer, 1 for a refusal. Model calls never run in parallel, because the free tier also limits requests per minute; only the local lookups do.
+`ask()` then adds the planner's `not_found` to the reply's and maps it to an `Answer` with `agent.to_answer()`. `Answer.calls` counts the model calls: 2 for an answer, 3 when the critic sent the draft back, 1 for a refusal. Model calls never run in parallel, because the free tier also limits requests per minute; only the local lookups do.
 
 **Cost:** neither model call resends tool results, so a figure question takes about 1.3k tokens (Phase 4 agent: 6.5k on average).
 
 **`adk web`:** the workflow is listed as `multi` next to `filings`.
 
 ## Critic checks
-`critic.check(reply, rows)` reads a drafted `AgentReply` and the rows behind its source ids, and returns what is wrong, one plain sentence per problem. No model is involved:
+`critic.check(reply, rows)`, the workflow's critic node, reads a drafted `AgentReply` and the rows behind its source ids, and returns what is wrong, one plain sentence per problem. No model is involved:
 - every cited id was handed out, and every claim cites at least one source;
 - every cited passage has a quote, and the quote is in the passage (`evals.norm`: spacing, case and quote marks ignored);
 - every cited figure's value is stated in the claims citing it, within 0.5%. Rupee amounts are read with their scale (`evals.rupee_amounts`), so "lakh crore" for a crore figure fails: the unit check;

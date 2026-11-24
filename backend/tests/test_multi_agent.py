@@ -107,3 +107,29 @@ def test_a_plan_with_no_tasks_refuses_in_one_call(monkeypatch):
     a = multi.ask("What was Reliance's profit in FY25?", llm)
 
     assert a.calls == 1 and a.not_found == ["Reliance FY25 profit"] and not a.sources
+
+
+PLAN = {"tasks": [task("passages", query="attrition"), task("figures", concepts=["Rev"])]}
+BAD = REPLY | {"citations": [{"source_id": 1, "quote": "Attrition fell to 13.7%"}]}
+
+
+def test_the_critic_sends_a_bad_draft_back_once(monkeypatch):
+    stub_lookups(monkeypatch)
+    llm = ScriptedLlm(model="fake", turns=[PLAN | {"not_found": []}, BAD, REPLY])
+
+    a = multi.ask("TCS attrition and revenue?", llm)
+
+    assert a.calls == 3 and a.sources[0].quote == "Attrition was 13.7%"
+    retry = llm.requests[2].contents[-1].parts[0].text
+    assert retry.startswith("Question: TCS attrition")  # the sources again
+    assert '"Attrition fell to 13.7%"' in retry  # the previous draft
+    assert 'The quote "Attrition fell to 13.7%" is not word for word in passage 1.' in retry
+
+
+def test_the_critic_stops_after_max_drafts(monkeypatch):
+    stub_lookups(monkeypatch)
+    llm = ScriptedLlm(model="fake", turns=[PLAN | {"not_found": []}, BAD, BAD, REPLY])
+
+    a = multi.ask("TCS attrition and revenue?", llm)
+
+    assert a.calls == 1 + multi.MAX_DRAFTS and a.sources[0].quote == "Attrition fell to 13.7%"

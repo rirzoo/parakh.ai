@@ -373,6 +373,41 @@ def stats(
         typer.echo(f"| {e} | " + " | ".join(row.get(c, "-") for c in cols) + " |")
 
 
+users = typer.Typer(help="API users: who may sign in, which companies they see, their budget.")
+app.add_typer(users, name="user")
+
+
+@users.command("add")
+def user_add(
+    email: str,
+    symbols: str = typer.Option(
+        "", help="Companies they may ask about, e.g. TCS,INFY. Empty: all."
+    ),
+    daily_tokens: int = typer.Option(50_000, help="Model tokens they may use a day (UTC)."),
+    password: str = typer.Option(..., prompt=True, hide_input=True, confirmation_prompt=True),
+) -> None:
+    """Add an API user, or replace the one with this email."""
+    from sqlalchemy import delete
+    from sqlalchemy.orm import Session
+
+    from parakh.auth import hash_password
+    from parakh.db import User, get_engine
+
+    allowed = [s.strip().upper() for s in symbols.split(",") if s.strip()] or None
+    with Session(get_engine()) as session, session.begin():
+        session.execute(delete(User).where(User.email == email))
+        session.add(
+            User(
+                email=email,
+                password_hash=hash_password(password),
+                symbols=allowed,
+                daily_tokens=daily_tokens,
+            )
+        )
+    who = ", ".join(allowed) if allowed else "every company"
+    typer.echo(f"{email}: {who}, {daily_tokens} tokens a day")
+
+
 @app.callback()
 def main() -> None:
     # Forces Typer into multi-command mode so `parakh version` stays a subcommand.

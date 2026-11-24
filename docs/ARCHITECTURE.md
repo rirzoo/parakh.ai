@@ -23,6 +23,7 @@ Current state of the system. Edited in place as it changes.
 | `backend/src/parakh/agent.py` | `ask()`: the Phase 4 answerer, one ADK `LlmAgent` that calls `search_filings` and `get_figures` itself; `INSTRUCTION` is its prompt, `AgentReply` its structured answer. Also the pieces the workflow reuses: `find_passages()`, `find_figures()`, `menu()`, `to_answer()` |
 | `backend/src/parakh/multi_agent.py` | `ask()`: the Phase 5 answerer, an ADK `Workflow` graph: `planner` → parallel `retrieve` → `gather` → `answerer` |
 | `backend/adk_agents/multi/agent.py` | `root_agent` (the workflow) for `adk web adk_agents` |
+| `backend/src/parakh/tracing.py` | Traces: `PostgresSpanExporter` writes OpenTelemetry spans to the `spans` table, `setup()` turns it on for the process, `cost()` prices a request from its tokens (`PRICES`) |
 | `backend/src/parakh/critic.py` | `check()`: the deterministic checks the Phase 5 critic runs on a drafted `AgentReply` |
 | `backend/adk_agents/filings/agent.py` | `root_agent` for `adk web adk_agents` (ADK's dev UI) |
 | `backend/src/parakh/evals.py` | Scoring for `parakh eval`: `load()` reads an eval set, `correct()` and `citation_checks()` check an answer in code, `summary()` makes the `docs/EVALS.md` row |
@@ -156,6 +157,12 @@ Each node's return value is the next node's input; a node picks among routed edg
 - Every answer of a full run goes to `data/evals/` as JSON lines.
 - **Gemini errors:** if a question still fails after the client's own retries (Gemini returning 503 "high demand" for minutes is common on the free tier), the run waits 2 minutes and tries it again, twice. After that it is recorded as an error and scored as a wrong answer, so one bad spell doesn't lose a 30-question run.
 
+## Tracing
+Every step of answering a question is an OpenTelemetry span: a named, timed piece of work with a parent, so one question's steps form a tree that shares a `trace_id`.
+- **Where spans come from:** ADK opens one for each step it runs: `invoke_workflow`, `invoke_agent <name>`, `invoke_node <name>`, `execute_tool <name>`, and `generate_content <model>` for each model call, with `gen_ai.usage.input_tokens`/`output_tokens`, `gen_ai.request.model` and the request and response (ADK's content capture, on by default). They go to whatever tracer provider the process has registered; with none, nowhere.
+- **Where they go:** `tracing.setup()` registers a `TracerProvider` whose `BatchSpanProcessor` hands finished spans, a batch at a time on a background thread, to `PostgresSpanExporter`, which inserts them into `spans` (`tracing.rows()` does the mapping: ids as hex, times as `timestamptz`, attributes as JSON). The provider flushes what is left when the process exits. A failed insert is logged and dropped: a lost trace never costs an answer.
+- **Cost:** `tracing.cost(model, tokens_in, tokens_out)` prices tokens at the paid list price in `PRICES` (gemini-3.5-flash-lite: $0.30 in, $2.50 out per million tokens). The free key costs nothing; this is what the same traffic would cost on a paid one. A model missing from `PRICES` has no cost.
+
 ## Data model
 One Postgres database holds passages, vectors and figures, so a cited passage and a reported number can be checked against each other in SQL.
 
@@ -164,6 +171,7 @@ One Postgres database holds passages, vectors and figures, so a cited passage an
 | `companies` | One row per listed company | `symbol` = NSE symbol, unique |
 | `documents` | One row per downloaded file | `doc_type` ∈ `annual_report`, `xbrl_results` (CHECK). `sha256` unique, so re-ingesting the same file is a no-op. `fiscal_year` = year the FY ends (FY25 = Apr 2024–Mar 2025 → `2025`). |
 | `chunks` | Passages cut from annual-report PDFs | `page` (1-based) is what a citation opens. `embedding vector(768)` with an HNSW index (`vector_cosine_ops`) for semantic search. `tsv` is a generated `tsvector` (`to_tsvector('english', text)`, stored) with a GIN index for full-text search. Deleted with their document (`ON DELETE CASCADE`). |
+| `spans` | One row per step of answering a question (OpenTelemetry span) | `trace_id` (32 hex digits, indexed) groups a question's steps; `parent_id` points at the enclosing step, null for the root. `attributes` is `jsonb`: tokens, model, agent or tool name, question. Written by `tracing.PostgresSpanExporter`, never updated. |
 | `xbrl_facts` | Reported figures parsed from XBRL | `statement` ∈ `standalone`, `consolidated` (CHECK). `value` is `numeric` exactly as filed (rupees for money, never pre-converted to crore/lakh); `unit` says what it is. `period_start` null for point-in-time (balance-sheet) facts. Unique per (`document_id`, `concept`, `context_ref`). |
 
 Migrations: `uv run alembic upgrade head` applies them; `uv run alembic revision --autogenerate -m "<msg>"` drafts a new one from model changes (always review it: autogenerate can't see extensions, and `CREATE EXTENSION vector` is written by hand in the first migration); `uv run alembic check` fails if models and DB disagree.

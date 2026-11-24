@@ -78,6 +78,7 @@ def ask(
     """Answer a question from the filings, citing a source for every claim."""
     from sqlalchemy.orm import Session
 
+    from parakh import tracing
     from parakh.answer import ask as answer
     from parakh.answer import make_client, show_value
     from parakh.config import get_settings
@@ -89,6 +90,7 @@ def ask(
     if not settings.gemini_api_key:
         typer.echo("set GEMINI_API_KEY in .env (a key from Google AI Studio)")
         raise typer.Exit(1)
+    tracing.setup()
     if engine in ("agent", "multi"):
         from parakh import agent, multi_agent
 
@@ -127,8 +129,11 @@ def ask(
                 f"  [{s.id}] {f.symbol} FY{f.fiscal_year % 100} {f.statement} XBRL "
                 f"{f.concept}  {f.source_url}"
             )
+    price = tracing.cost(a.model_version, a.prompt_tokens, a.output_tokens)
     typer.echo(
         f"\n{a.model_version}, {a.prompt_tokens} + {a.output_tokens} tokens, {a.seconds:.1f} s"
+        + (f", ${price:.4f}" if price is not None else "")
+        + f", trace {a.trace_id}"
     )
 
 
@@ -155,7 +160,7 @@ def eval_(
     from google.genai.errors import APIError
     from sqlalchemy.orm import Session
 
-    from parakh import agent, evals, multi_agent
+    from parakh import agent, evals, multi_agent, tracing
     from parakh.agent import NoAnswer
     from parakh.answer import ask as answer
     from parakh.answer import make_client
@@ -170,6 +175,7 @@ def eval_(
         typer.echo("set GEMINI_API_KEY in .env, or pass --retrieval-only")
         raise typer.Exit(1)
     cases = evals.load(subset=subset)
+    tracing.setup()
     # Questions are embedded one at a time, which gains nothing from the iGPU, and the GPU
     # plugin sometimes fails mid-run (CL_OUT_OF_RESOURCES). CPU vectors match (cosine 0.9999).
     embedder = Embedder(settings.embedding_model_dir, "CPU")
@@ -254,6 +260,7 @@ def eval_(
                             "tokens": a.prompt_tokens + a.output_tokens,
                             "seconds": round(a.seconds, 1),
                             "model": a.model_version,
+                            "trace_id": a.trace_id,
                         }
                     )
                     + "\n"

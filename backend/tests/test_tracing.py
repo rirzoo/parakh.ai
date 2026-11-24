@@ -47,3 +47,16 @@ def test_exporter_writes_spans(session):
     trace_id = tracing.rows(spans)[0]["trace_id"]
     stored = session.scalars(select(Span).where(Span.trace_id == trace_id)).all()
     assert sorted(s.name for s in stored) == ["ask", "generate_content m"]
+
+
+def test_traced_marks_a_failed_ask_as_an_error(recorded):
+    @tracing.traced("rag")
+    def ask(question):
+        raise ValueError("no answer")
+
+    with pytest.raises(ValueError):
+        ask("What was TCS's revenue?")
+
+    (root,) = recorded.get_finished_spans()
+    assert root.name == "ask" and root.status.status_code.name == "ERROR"
+    assert root.attributes["parakh.question"] == "What was TCS's revenue?"

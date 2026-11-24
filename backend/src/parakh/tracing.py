@@ -6,8 +6,10 @@ writes those spans to the `spans` table. A span ends up there a moment after it 
 thread writes them in batches, and the rest go when the process exits.
 """
 
+import functools
+import inspect
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 
 from opentelemetry import trace
@@ -20,6 +22,7 @@ from sqlalchemy.orm import Session
 from parakh.db import Span, get_engine
 
 log = logging.getLogger(__name__)
+tracer = trace.get_tracer("parakh")
 
 # List price in USD per million tokens (input, output), from ai.google.dev/gemini-api/docs/pricing
 # on 2026-11-25. The free key costs nothing: this is what the same request would cost on a paid one.
@@ -80,3 +83,41 @@ def setup() -> None:
     provider = TracerProvider()
     provider.add_span_processor(BatchSpanProcessor(PostgresSpanExporter(get_engine())))
     trace.set_tracer_provider(provider)  # TracerProvider flushes and shuts down at exit
+
+
+def traced(engine: str) -> Callable:
+    """Run an answerer's `ask` inside a root span `ask`, so every step it takes joins one trace.
+
+    The span records the question, the engine and, once answered, the model, tokens, calls and
+    cost; the answer gets the trace id. An exception marks the span as an error and goes on up.
+    """
+
+    def wrap(ask: Callable) -> Callable:
+        signature = inspect.signature(ask)
+
+        @functools.wraps(ask)
+        def run(*args, **kwargs):
+            question = signature.bind(*args, **kwargs).arguments["question"]
+            attributes = {"parakh.engine": engine, "parakh.question": question}
+            with tracer.start_as_current_span("ask", attributes=attributes) as span:
+                a = ask(*args, **kwargs)
+                span.set_attributes(
+                    {
+                        "parakh.model": a.model_version,
+                        "parakh.prompt_tokens": a.prompt_tokens,
+                        "parakh.output_tokens": a.output_tokens,
+                        "parakh.calls": a.calls,
+                        "parakh.sources": len(a.sources),
+                        "parakh.refused": not a.sources,  # nothing cited: a "not found"
+                    }
+                )
+                price = cost(a.model_version, a.prompt_tokens, a.output_tokens)
+                if price is not None:
+                    span.set_attribute("parakh.cost_usd", price)
+                if span.get_span_context().is_valid:  # no provider registered: no trace
+                    a.trace_id = format(span.get_span_context().trace_id, "032x")
+                return a
+
+        return run
+
+    return wrap

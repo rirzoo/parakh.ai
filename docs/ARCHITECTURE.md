@@ -161,6 +161,22 @@ Each node's return value is the next node's input; a node picks among routed edg
 Every step of answering a question is an OpenTelemetry span: a named, timed piece of work with a parent, so one question's steps form a tree that shares a `trace_id`.
 - **Where spans come from:** ADK opens one for each step it runs: `invoke_workflow`, `invoke_agent <name>`, `invoke_node <name>`, `execute_tool <name>`, and `generate_content <model>` for each model call, with `gen_ai.usage.input_tokens`/`output_tokens`, `gen_ai.request.model` and the request and response (ADK's content capture, on by default). They go to whatever tracer provider the process has registered; with none, nowhere.
 - **Where they go:** `tracing.setup()` registers a `TracerProvider` whose `BatchSpanProcessor` hands finished spans, a batch at a time on a background thread, to `PostgresSpanExporter`, which inserts them into `spans` (`tracing.rows()` does the mapping: ids as hex, times as `timestamptz`, attributes as JSON). The provider flushes what is left when the process exits. A failed insert is logged and dropped: a lost trace never costs an answer.
+- **One trace per question:** `tracing.traced(engine)` wraps each answerer's `ask()` (`answer`, `agent`, `multi_agent`) in a root span `ask`. Every span opened while it runs, ADK's included, becomes its descendant, even across `asyncio.run` and `asyncio.to_thread`, because the current span lives in a context variable and both copy those. The root records `parakh.engine` and `parakh.question`, then, once answered, `parakh.model`, `parakh.prompt_tokens`, `parakh.output_tokens`, `parakh.calls`, `parakh.sources`, `parakh.refused` (nothing cited) and `parakh.cost_usd`; `Answer.trace_id` is its trace id. An exception marks it `ERROR`.
+- **Plain RAG's steps:** it calls `google.genai` directly, so ADK opens no spans for it; `answer.ask()` opens `retrieve` (with `parakh.chunk_ids`) and `generate_content <model>`, with the same `gen_ai.*` keys ADK uses plus `parakh.reply`, so one query reads tokens from every engine.
+
+```
+ask (parakh.engine=multi)                     ask (parakh.engine=rag)
+└─ invoke_workflow parakh_multi               ├─ retrieve
+   ├─ invoke_agent planner                    └─ generate_content gemini-3.5-flash-lite
+   │  └─ generate_content gemini-3.5-flash-lite
+   ├─ invoke_node split
+   ├─ invoke_node retrieve (one per task)
+   ├─ invoke_node gather
+   ├─ invoke_agent answerer
+   │  └─ generate_content gemini-3.5-flash-lite
+   └─ invoke_node critic
+```
+`parakh ask` and `parakh eval` call `tracing.setup()`; tests and other commands don't, so their spans go nowhere.
 - **Cost:** `tracing.cost(model, tokens_in, tokens_out)` prices tokens at the paid list price in `PRICES` (gemini-3.5-flash-lite: $0.30 in, $2.50 out per million tokens). The free key costs nothing; this is what the same traffic would cost on a paid one. A model missing from `PRICES` has no cost.
 
 ## Data model

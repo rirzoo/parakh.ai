@@ -10,6 +10,7 @@
    A figure's value always comes from `xbrl_facts`, never from the model's text.
 """
 
+import json
 import re
 import time
 from dataclasses import dataclass, field
@@ -25,6 +26,7 @@ from parakh.embed import Embedder
 from parakh.figures import PERIOD_LABELS, Figure, headline_figures
 from parakh.question import parse
 from parakh.retrieval import Passage, embed_question, search_passages
+from parakh.tracing import traced, tracer
 
 # Instructions for the model. Their wording is behaviour: change it only with an eval run.
 SYSTEM = """\
@@ -87,6 +89,7 @@ class Answer:
     prompt_tokens: int = 0
     output_tokens: int = 0
     seconds: float = 0.0
+    trace_id: str = ""  # the `spans` rows of how it was made (parakh trace <id>)
 
 
 def indian(n: Decimal, places: int = 2) -> str:
@@ -133,10 +136,16 @@ RETRY = types.HttpRetryOptions(
 )
 
 
+def output_tokens(usage: types.GenerateContentResponseUsageMetadata | None) -> int:
+    """Tokens the model wrote: the answer and any thinking (billed alike)."""
+    return (usage and (usage.candidates_token_count or 0) + (usage.thoughts_token_count or 0)) or 0
+
+
 def make_client(api_key: str) -> genai.Client:
     return genai.Client(api_key=api_key, http_options=types.HttpOptions(retry_options=RETRY))
 
 
+@traced("rag")
 def ask(
     session: Session,
     embedder: Embedder,
@@ -148,34 +157,49 @@ def ask(
     k: int = 10,
 ) -> Answer:
     start = time.monotonic()
-    scope = parse(question)
-    passages = search_passages(
-        session,
-        embed_question(embedder, question),
-        question,
-        symbols=scope.symbols or None,
-        years=scope.years or None,
-        k=k,
-        mode=mode,
-    )
-    figures = (
-        headline_figures(session, scope.symbols, scope.years or None, scope.statement)
-        if scope.symbols
-        else []
-    )
+    with tracer.start_as_current_span("retrieve") as span:
+        scope = parse(question)
+        passages = search_passages(
+            session,
+            embed_question(embedder, question),
+            question,
+            symbols=scope.symbols or None,
+            years=scope.years or None,
+            k=k,
+            mode=mode,
+        )
+        figures = (
+            headline_figures(session, scope.symbols, scope.years or None, scope.statement)
+            if scope.symbols
+            else []
+        )
+        span.set_attribute("parakh.chunk_ids", [p.chunk_id for p in passages])
     block, sources = context(passages, figures)
 
-    response = client.models.generate_content(
-        model=model,
-        contents=f"Question: {question}\n\nSources:\n{block}",
-        config=types.GenerateContentConfig(
-            system_instruction=SYSTEM,
-            response_mime_type="application/json",
-            response_schema=Reply,
-            temperature=0,
-        ),
-    )
-    reply = response.parsed or Reply.model_validate_json(response.text)
+    # Named and labelled like the spans ADK opens for model calls: one query covers every engine.
+    with tracer.start_as_current_span(f"generate_content {model}") as span:
+        response = client.models.generate_content(
+            model=model,
+            contents=f"Question: {question}\n\nSources:\n{block}",
+            config=types.GenerateContentConfig(
+                system_instruction=SYSTEM,
+                response_mime_type="application/json",
+                response_schema=Reply,
+                temperature=0,
+            ),
+        )
+        reply = response.parsed or Reply.model_validate_json(response.text)
+        usage = response.usage_metadata
+        span.set_attributes(
+            {
+                "gen_ai.operation.name": "generate_content",
+                "gen_ai.request.model": model,
+                "gen_ai.response.model": response.model_version or model,
+                "gen_ai.usage.input_tokens": (usage and usage.prompt_token_count) or 0,
+                "gen_ai.usage.output_tokens": output_tokens(usage),
+                "parakh.reply": json.dumps(reply.model_dump()),
+            }
+        )
 
     cited = {
         int(n)
@@ -187,7 +211,6 @@ def ask(
     used = [sources[i] for i in sorted(cited) if i in sources]
     for s in used:
         s.quote = quotes.get(s.id, "")
-    usage = response.usage_metadata
     return Answer(
         question=question,
         text=reply.text,
@@ -198,9 +221,6 @@ def ask(
         bad_ids=sorted(cited - sources.keys()),
         model_version=response.model_version or model,
         prompt_tokens=(usage and usage.prompt_token_count) or 0,
-        output_tokens=(
-            usage and (usage.candidates_token_count or 0) + (usage.thoughts_token_count or 0)
-        )
-        or 0,
+        output_tokens=output_tokens(usage),
         seconds=time.monotonic() - start,
     )

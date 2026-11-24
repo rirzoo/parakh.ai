@@ -36,6 +36,7 @@ from parakh.embed import Embedder
 from parakh.figures import CONTEXTS, HEADLINE, Figure, get_figure
 from parakh.ingest import COMPANIES
 from parakh.retrieval import Passage, embed_question, search_passages
+from parakh.tracing import traced
 
 LABELS = {concept: label for concept, _, label in HEADLINE}
 
@@ -310,6 +311,7 @@ async def _run(agent: LlmAgent, question: str) -> tuple[dict, list]:
     return session.state, events
 
 
+@traced("agent")
 def ask(question: str, model: str | BaseLlm) -> Answer:
     start = time.monotonic()
     llm = gemini(model) if isinstance(model, str) else model

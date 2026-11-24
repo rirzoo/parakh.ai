@@ -133,3 +133,25 @@ def test_the_critic_stops_after_max_drafts(monkeypatch):
     a = multi.ask("TCS attrition and revenue?", llm)
 
     assert a.calls == 1 + multi.MAX_DRAFTS and a.sources[0].quote == "Attrition fell to 13.7%"
+
+
+def test_every_step_joins_one_trace_under_the_ask_span(monkeypatch, recorded):
+    stub_lookups(monkeypatch)
+    llm = ScriptedLlm(model="fake", turns=[PLAN | {"not_found": []}, REPLY])
+
+    a = multi.ask("TCS attrition and revenue?", llm)
+
+    spans = recorded.get_finished_spans()
+    (root,) = [s for s in spans if s.parent is None]
+    assert root.name == "ask" and format(root.context.trace_id, "032x") == a.trace_id
+    assert {s.context.trace_id for s in spans} == {root.context.trace_id}
+    names = [s.name for s in spans]
+    assert "invoke_workflow parakh_multi" in names and names.count("generate_content fake") == 2
+    assert {k: root.attributes[k] for k in ("parakh.engine", "parakh.calls")} == {
+        "parakh.engine": "multi",
+        "parakh.calls": 2,
+    }
+    assert (root.attributes["parakh.prompt_tokens"], root.attributes["parakh.output_tokens"]) == (
+        200,
+        20,
+    )

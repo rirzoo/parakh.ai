@@ -20,7 +20,9 @@ Current state of the system. Edited in place as it changes.
 | `backend/src/parakh/question.py` | `parse()`: the companies, fiscal years and statement (standalone/consolidated) a question names, by pattern matching |
 | `backend/src/parakh/figures.py` | `get_figure()`: one reported figure from `xbrl_facts` by company, FY, statement, concept and period; `headline_figures()`: the fixed `HEADLINE` set for some companies and years |
 | `backend/src/parakh/answer.py` | `ask()`: plain RAG, one Gemini call: retrieves passages and headline figures, numbers them as sources, and maps the ids the model cites back to their rows; `SYSTEM` is the model's instructions |
-| `backend/src/parakh/agent.py` | `ask()`: the Phase 4 answerer, one ADK `LlmAgent` that calls `search_filings` and `get_figures` itself; `INSTRUCTION` is its prompt, `AgentReply` its structured answer |
+| `backend/src/parakh/agent.py` | `ask()`: the Phase 4 answerer, one ADK `LlmAgent` that calls `search_filings` and `get_figures` itself; `INSTRUCTION` is its prompt, `AgentReply` its structured answer. Also the pieces the workflow reuses: `find_passages()`, `find_figures()`, `menu()`, `to_answer()` |
+| `backend/src/parakh/multi_agent.py` | `ask()`: the Phase 5 answerer, an ADK `Workflow` graph: `planner` → parallel `retrieve` → `gather` → `answerer` |
+| `backend/adk_agents/multi/agent.py` | `root_agent` (the workflow) for `adk web adk_agents` |
 | `backend/src/parakh/critic.py` | `check()`: the deterministic checks the Phase 5 critic runs on a drafted `AgentReply` |
 | `backend/adk_agents/filings/agent.py` | `root_agent` for `adk web adk_agents` (ADK's dev UI) |
 | `backend/src/parakh/evals.py` | Scoring for `parakh eval`: `load()` reads an eval set, `correct()` and `citation_checks()` check an answer in code, `summary()` makes the `docs/EVALS.md` row |
@@ -118,6 +120,26 @@ Current state of the system. Edited in place as it changes.
 **`adk web`:** `cd backend && uv run adk web adk_agents` opens ADK's dev UI on port 8000. It shows each event: the model's tool calls, their arguments and results, the state after each step, and the final reply. Every message sent there is a real Gemini request.
 
 **Untrusted text:** passages now reach a model that can call tools. The tools only read, the instruction says tool results are data, and the cap limits how many calls a planted instruction could trigger.
+
+## Answering (multi-agent workflow)
+`parakh ask --engine multi "<question>"` calls `multi_agent.ask()`. The work is split between two model calls with a narrow job each, and code in between, wired as an ADK `Workflow` (ADK 2's graph runner; its older `ParallelAgent`, `SequentialAgent` and `LoopAgent` are deprecated in its favour):
+```
+START → planner → split → retrieve (one worker per task) → gather → answerer
+                    └──────────────→ refuse ←─────────────────┘
+```
+Each node's return value is the next node's input; a node picks among routed edges by setting `ctx.route`.
+1. **planner** (`LlmAgent`, no tools, `output_schema=Plan`): turns the question into `tasks` (kind `figures` with symbols, years and concepts, or kind `passages` with a search query) and `not_found` (companies or years not loaded, forecasts, advice). Its instruction carries the same menu as the Phase 4 agent (`agent.menu()`).
+2. **split** (code): routes to `retrieve` with the task list, or to `refuse` when there are no tasks.
+3. **retrieve** (code, `@node(parallel_worker=True)`): ADK runs one worker per task at the same time and joins their outputs into a list. Each worker runs `find_passages()` or `find_figures()` (the lookups behind Phase 4's tools) in a thread, since they block on the database and the embedder; the embedder itself takes one query at a time behind a lock.
+4. **gather** (code): drops duplicate rows, numbers them passages first, saves them in state under `sources` (Phase 4's shape, so `source_rows()` and `to_answer()` work unchanged), and writes the answerer's message: the question, the numbered sources (`answer.context()`, as in plain RAG) and the figures not reported. No rows: route to `refuse`.
+5. **answerer** (`LlmAgent`, no tools, `output_schema=AgentReply`): answers from that message only. An `LlmAgent` node takes its input as the user message, so the filing text never enters an instruction.
+6. **refuse** (code): writes an `AgentReply` with only `not_found`, so a question with nothing to look up costs one model call.
+
+`ask()` then adds the planner's `not_found` to the reply's and maps it to an `Answer` with `agent.to_answer()`. `Answer.calls` counts the model calls: 2 for an answer, 1 for a refusal. Model calls never run in parallel, because the free tier also limits requests per minute; only the local lookups do.
+
+**Cost:** neither model call resends tool results, so a figure question takes about 1.3k tokens (Phase 4 agent: 6.5k on average).
+
+**`adk web`:** the workflow is listed as `multi` next to `filings`.
 
 ## Critic checks
 `critic.check(reply, rows)` reads a drafted `AgentReply` and the rows behind its source ids, and returns what is wrong, one plain sentence per problem. No model is involved:

@@ -16,6 +16,9 @@ class Settings(BaseSettings):
     # GPU on the laptop (Arc iGPU), CPU on a server without one.
     embedding_model_dir: Path = ROOT / "data" / "models" / "mxbai-embed-large-v1-int8"
     embedding_device: str = "GPU"
+    # Gemini answers questions (`parakh ask`, `parakh eval`). The key comes from Google AI Studio.
+    gemini_api_key: str | None = None
+    answer_model: str = "gemini-flash-latest"
 
 
 def get_settings() -> Settings:

@@ -120,21 +120,20 @@ def get_figure(
 
 
 def headline_figures(
-    session: Session, symbols: list[str], years: list[int], statement: str
+    session: Session, symbols: list[str], years: list[int] | None, statement: str
 ) -> list[Figure]:
-    """Every HEADLINE figure the filings report for these companies and years, in one query."""
+    """Every HEADLINE figure the filings report for these companies and years (None: all
+    years), in one query."""
     labels = {(c, CONTEXTS[p]): label for c, p, label in HEADLINE}
-    rows = session.execute(
-        _select()
-        .where(
-            Company.symbol.in_(symbols),
-            XbrlFact.fiscal_year.in_(years),
-            XbrlFact.statement == statement,
-            XbrlFact.concept.in_({c for c, _, _ in HEADLINE}),
-            XbrlFact.context_ref.in_(CONTEXTS.values()),
-        )
-        .order_by(Company.symbol, XbrlFact.fiscal_year, XbrlFact.id)
+    stmt = _select().where(
+        Company.symbol.in_(symbols),
+        XbrlFact.statement == statement,
+        XbrlFact.concept.in_({c for c, _, _ in HEADLINE}),
+        XbrlFact.context_ref.in_(CONTEXTS.values()),
     )
+    if years:
+        stmt = stmt.where(XbrlFact.fiscal_year.in_(years))
+    rows = session.execute(stmt.order_by(Company.symbol, XbrlFact.fiscal_year, XbrlFact.id))
     return [
         _figure(r, labels[r.concept, r.context_ref])
         for r in rows

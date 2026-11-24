@@ -65,6 +65,61 @@ def ingest() -> None:
             typer.echo(f"embedded {done}/{todo} chunks")
 
 
+@app.command()
+def ask(
+    question: str,
+    mode: str = typer.Option("hybrid", help="Passage search: hybrid or vector."),
+) -> None:
+    """Answer a question from the filings, citing a source for every claim."""
+    from sqlalchemy.orm import Session
+
+    from parakh.answer import ask as answer
+    from parakh.answer import make_client, show_value
+    from parakh.config import get_settings
+    from parakh.db import get_engine
+    from parakh.embed import Embedder
+    from parakh.figures import PERIOD_LABELS
+
+    settings = get_settings()
+    if not settings.gemini_api_key:
+        typer.echo("set GEMINI_API_KEY in .env (a key from Google AI Studio)")
+        raise typer.Exit(1)
+    embedder = Embedder(settings.embedding_model_dir, settings.embedding_device)
+    client = make_client(settings.gemini_api_key)
+    with Session(get_engine()) as session:
+        a = answer(session, embedder, client, question, model=settings.answer_model, mode=mode)
+
+    typer.echo(a.text)
+    if a.figures:
+        typer.echo("\nFigures:")
+        for f in a.figures:
+            typer.echo(
+                f"  {f.symbol} FY{f.fiscal_year % 100} {f.statement}: {f.label}, "
+                f"{PERIOD_LABELS[f.period]}: {show_value(f)}"
+            )
+    if a.not_found:
+        typer.echo("\nNot found in the filings:")
+        for item in a.not_found:
+            typer.echo(f"  - {item}")
+    typer.echo("\nSources:")
+    for s in a.sources:
+        if s.passage:
+            p = s.passage
+            typer.echo(
+                f"  [{s.id}] {p.symbol} FY{p.fiscal_year % 100} annual report, page "
+                f'{p.page}: "{s.quote}"  {p.source_url}#page={p.page}'
+            )
+        else:
+            f = s.figure
+            typer.echo(
+                f"  [{s.id}] {f.symbol} FY{f.fiscal_year % 100} {f.statement} XBRL "
+                f"{f.concept}  {f.source_url}"
+            )
+    typer.echo(
+        f"\n{a.model_version}, {a.prompt_tokens} + {a.output_tokens} tokens, {a.seconds:.1f} s"
+    )
+
+
 @app.callback()
 def main() -> None:
     # Forces Typer into multi-command mode so `parakh version` stays a subcommand.

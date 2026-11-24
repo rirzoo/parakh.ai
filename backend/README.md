@@ -30,6 +30,10 @@ uvx --index-strategy unsafe-best-match --index https://download.pytorch.org/whl/
 
 The model runs on an Intel iGPU by default. On a machine without one, set `EMBEDDING_DEVICE=CPU` in `.env`.
 
+## Answering questions
+
+`parakh ask` makes one Gemini request per question. Put a Google AI Studio key in `.env` as `GEMINI_API_KEY`; the free tier is enough. The model is `gemini-flash-latest` unless `ANSWER_MODEL` in `.env` names another. Each run also loads the embedding model, which takes about 10 s.
+
 ## Commands
 
 ```
@@ -37,6 +41,7 @@ uv run parakh --help     # list commands
 uv run parakh version    # print the installed version
 uv run parakh inbox --symbol INFY   # sort one company's downloads from data/inbox into data/raw
 uv run parakh ingest     # load data/manifest.csv into Postgres and embed the passages (re-runs resume)
+uv run parakh ask "What was TCS's revenue in FY26?"   # a cited answer from the filings
 uv run pytest            # tests
 uv run ruff check        # lint
 uv run ruff format       # format

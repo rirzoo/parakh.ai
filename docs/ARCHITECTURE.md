@@ -24,7 +24,8 @@ Current state of the system. Edited in place as it changes.
 | `backend/src/parakh/multi_agent.py` | `ask()`: the Phase 5 answerer, an ADK `Workflow` graph: `planner` → parallel `retrieve` → `gather` → `answerer` |
 | `backend/adk_agents/multi/agent.py` | `root_agent` (the workflow) for `adk web adk_agents` |
 | `backend/src/parakh/tracing.py` | Traces: `PostgresSpanExporter` writes OpenTelemetry spans to the `spans` table, `setup()` turns it on for the process, `cost()` prices a request from its tokens (`PRICES`), `traced()` opens each question's root span, `recent()`/`tree()`/`stats()` read traces back for `parakh trace` and `parakh stats` |
-| `backend/src/parakh/auth.py` | Who may use the API: `hash_password()`/`check_password()` (stdlib scrypt, salted, constant-time compare) and `allowed()`, the one company-access rule |
+| `backend/src/parakh/api.py` | The HTTP API (FastAPI): login, and the routes the web app calls; `uvicorn parakh.api:app` |
+| `backend/src/parakh/auth.py` | Who may use the API: `hash_password()`/`check_password()` (stdlib scrypt, salted, constant-time compare), `make_token()`/`read_token()` (signed JWT login tokens) and `allowed()`, the one company-access rule |
 | `backend/src/parakh/critic.py` | `check()`: the deterministic checks the Phase 5 critic runs on a drafted `AgentReply` |
 | `backend/adk_agents/filings/agent.py` | `root_agent` for `adk web adk_agents` (ADK's dev UI) |
 | `backend/src/parakh/evals.py` | Scoring for `parakh eval`: `load()` reads an eval set, `correct()` and `citation_checks()` check an answer in code, `summary()` makes the `docs/EVALS.md` row |
@@ -192,6 +193,14 @@ ask (parakh.engine=multi)                     ask (parakh.engine=rag)
   FROM spans WHERE parent_id IS NULL AND name = 'ask' GROUP BY 1;
   ```
 - **Cost:** `tracing.cost(model, tokens_in, tokens_out)` prices tokens at the paid list price in `PRICES` (gemini-3.5-flash-lite: $0.30 in, $2.50 out per million tokens). The free key costs nothing; this is what the same traffic would cost on a paid one. A model missing from `PRICES` has no cost.
+
+## API
+`backend/src/parakh/api.py`, a FastAPI app served by uvicorn: `uv run uvicorn parakh.api:app` (port 8000), with `JWT_SECRET` set.
+
+- **Login:** `POST /auth/token` with JSON `{"email", "password"}` checks the password against the user's scrypt hash and returns `{"access_token", "token_type": "bearer"}`. The token is a JWT signed with HS256 and `JWT_SECRET`: `{"sub": email, "exp": now + 12 h}`. A wrong email and a wrong password get the same 401, so the endpoint doesn't reveal which emails exist.
+- **Every other route** (except `GET /health`) takes `Authorization: Bearer <token>`. The `current_user` dependency verifies the signature and expiry (only HS256 is accepted, so a token can't choose `alg: none`) and loads the user; a missing, forged or expired token, or one for a deleted user, gets 401. `GET /me` returns the user's email, companies and daily budget.
+- **Secret:** `JWT_SECRET` must be at least 32 characters (HS256's key should be as long as its hash). The first request that needs it fails without one; locally it is set in the server's environment, on Cloud Run it comes from Secret Manager. Changing it logs everyone out.
+- **Database sessions:** `get_session` opens one `Session` per request from a process-wide engine (connection pool). Tests replace it through `app.dependency_overrides` with their rolled-back session.
 
 ## Data model
 One Postgres database holds passages, vectors and figures, so a cited passage and a reported number can be checked against each other in SQL.

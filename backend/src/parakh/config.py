@@ -19,6 +19,8 @@ class Settings(BaseSettings):
     # Gemini answers questions (`parakh ask`, `parakh eval`). The key comes from Google AI Studio.
     gemini_api_key: str | None = None
     answer_model: str = "gemini-3.5-flash-lite"
+    # Signs the API's login tokens (JWT): 32+ random characters. The API won't start without it.
+    jwt_secret: str | None = None
 
 
 def get_settings() -> Settings:

@@ -33,6 +33,7 @@ uv run parakh eval --retrieval-only --mode vector    # passage retrieval only, n
 - **model:** the model version Gemini reported.
 - **n:** questions run. "(k errors)" means Gemini kept failing on k of them (still overloaded after the client's retries and two more tries two minutes apart); each counts as a wrong answer.
 - Cost is not a column yet: runs use the free tier. Token counts are kept so it can be computed.
+- **Free-tier limit:** 20 Gemini requests per model per day, so a day allows two smoke runs; the full 30 needs a paid key or two days.
 
 ## Runs
 

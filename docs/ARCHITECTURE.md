@@ -95,7 +95,7 @@ Current state of the system. Edited in place as it changes.
 4. **Structured reply:** `response_schema=Reply` (a Pydantic model) makes Gemini return JSON with `text`, `citations` (passage id + quote), `figures` (ids) and `not_found`. `temperature=0` keeps runs comparable.
 5. **Mapping back:** the `[n]` markers in the text plus the cited ids are looked up in the numbered sources. `Answer.figures` holds the `xbrl_facts` rows the model named, so a figure's value is never the model's own text. Ids that were never given go to `bad_ids` (an invented citation). `Answer` also records the retrieved chunk ids, the model version, tokens and seconds, which `parakh eval` scores.
 
-**Model and key:** `Settings.answer_model` (default `gemini-3.5-flash`) and `GEMINI_API_KEY` from Google AI Studio. The client retries 429 and 5xx responses up to 6 times with exponential backoff (5 s up to 60 s), so free-tier rate limits slow a run down instead of failing it.
+**Model and key:** `Settings.answer_model` (default `gemini-3.5-flash-lite`) and `GEMINI_API_KEY` from Google AI Studio. The client retries 429 and 5xx responses up to 6 times with exponential backoff (5 s up to 60 s), so free-tier rate limits slow a run down instead of failing it. The free tier also caps each model at 20 requests a day per project: enough for the 9-question smoke set twice, not the full 30. `parakh eval` stops at once when that daily cap is hit.
 
 **Untrusted text:** passage text comes from PDFs anyone could have written into, and it goes straight into the prompt. The only guard so far is the instruction to treat it as data. The deterministic checks (does the quote exist in the passage, does the number match `xbrl_facts`) are measured by `parakh eval` and move into the critic in Phase 5.
 

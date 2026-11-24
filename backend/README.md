@@ -32,7 +32,7 @@ The model runs on an Intel iGPU by default. On a machine without one, set `EMBED
 
 ## Answering questions
 
-`parakh ask` makes one Gemini request per question. Put a Google AI Studio key in `.env` as `GEMINI_API_KEY`; the free tier is enough. The model is `gemini-3.5-flash` unless `ANSWER_MODEL` in `.env` names another. Each run also loads the embedding model, which takes about 10 s.
+`parakh ask` makes one Gemini request per question. Put a Google AI Studio key in `.env` as `GEMINI_API_KEY`; the free tier is enough. The model is `gemini-3.5-flash-lite` unless `ANSWER_MODEL` in `.env` names another. Each run also loads the embedding model, which takes about 10 s.
 
 ## Commands
 

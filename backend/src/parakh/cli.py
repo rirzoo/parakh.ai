@@ -185,6 +185,9 @@ def eval_(
                         )
                         break
                     except APIError as e:
+                        if e.code == 429 and "PerDay" in str(e):  # waiting won't help today
+                            typer.echo(f"{case['id']}  daily Gemini quota used up; stopping")
+                            raise typer.Exit(2) from e
                         typer.echo(f"{case['id']}  Gemini error {e.code}, attempt {attempt + 1}")
                         time.sleep(120)
                 else:

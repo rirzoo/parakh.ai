@@ -256,5 +256,19 @@ Migrations: `uv run alembic upgrade head` applies them; `uv run alembic revision
 ### Why the src layout
 Code lives in `src/parakh/`, not `parakh/` at the project root, so tests and scripts can only import the *installed* package, never the folder they happen to run from. A packaging mistake (missing file, wrong entry point) fails locally instead of in production.
 
-### In production (Phase 7)
-The Docker image copies `pyproject.toml` + `uv.lock` first and runs `uv sync --frozen --no-dev` (install exactly the lockfile, fail rather than re-resolve, skip the dev group) so the dependency layer is cached between builds; then it copies `src/` and installs the project. Cloud Run starts the API from that environment.
+### The container image (`Dockerfile`, `.dockerignore`)
+Built from the repo root (`podman build -t parakh .` or `docker build`), because it needs `backend/` and `docs/EVALS.md`.
+- **Base:** `python:3.12-slim`, with the `uv` binary copied from `ghcr.io/astral-sh/uv:0.13.7` (the version the repo uses).
+- **Two `uv sync` layers:** `pyproject.toml` + `uv.lock` are copied alone and `uv sync --frozen --no-dev --no-install-project` installs only the dependencies (exactly the lockfile; fail rather than re-resolve; no pytest or ruff). That layer is reused until `uv.lock` changes. Then `src/`, `migrations/`, `alembic.ini` and `README.md` (the build backend reads it) are copied and a second `uv sync --frozen --no-dev` installs `parakh` itself, editable, so `config.ROOT` resolves to `/app` and `/app/docs/EVALS.md` is where `GET /evals` looks.
+- **`UV_COMPILE_BYTECODE=1`** compiles `.pyc` files at build time instead of on each cold start; `UV_LINK_MODE=copy` copies files out of uv's cache, since hard links can't cross Docker layers.
+- **Runtime settings baked in:** `DATA_DIR=/data`, `EMBEDDING_MODEL_DIR=/data/models/mxbai-embed-large-v1-int8`, `EMBEDDING_DEVICE=CPU`, `PORT=8080`. Secrets (`DATABASE_URL`, `GEMINI_API_KEY`, `JWT_SECRET`) never are: they come from the environment.
+- **Not root:** it runs as user `parakh` (uid 10001).
+- **Start:** `CMD exec uvicorn parakh.api:app --host 0.0.0.0 --port $PORT` (shell form so `$PORT` expands; `exec` so uvicorn gets the stop signal). The same image runs the ingest job with another command.
+- **`.dockerignore` is an allowlist:** `*`, then `!` for the seven paths the image copies. `.env`, `data/`, `.venv`, `web/` and `node_modules` never reach the build context.
+- **Data:** the filings and the embedding model are not in the image (`data/` is gitignored, about 1 GB). They are mounted at `/data`: locally `-v "$PWD/data:/data:ro"`, on Cloud Run a Cloud Storage volume.
+- **Running it locally** against the compose Postgres:
+  ```
+  podman run --rm --network host --env-file .env -e JWT_SECRET=... -e PORT=8766 \
+    --security-opt label=disable -v "$PWD/data:/data:ro" parakh
+  ```
+  `--network host` lets `localhost:5432` in `DATABASE_URL` reach the database; `label=disable` lets SELinux (Fedora) allow the read-only mount without relabelling `data/`.

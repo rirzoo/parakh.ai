@@ -38,6 +38,8 @@ The model runs on an Intel iGPU by default. On a machine without one, set `EMBED
 
 `parakh ask --engine multi` splits the work across two Gemini requests, with code in between. A planner turns the question into lookups. The lookups run in parallel, and an answerer writes the reply from what they found. Code then checks the reply against the sources and sends it back once if a quote, number, company or year doesn't match. Each answer takes 2 requests, 3 when the reply is sent back, or 1 when there is nothing to look up. `adk web` lists it as `multi`.
 
+Every `parakh ask` and `parakh eval` question is traced. Each step it took (search, model call, agent, tool, workflow node) is saved to the `spans` table in Postgres with its time and tokens, and the answer ends with its trace id. `parakh trace` lists recent questions. `parakh trace <id>` shows one answer's steps as a tree, with tokens and cost per model call. `parakh stats` prints p50/p95 latency, output tokens per second and cost per question for each engine. The cost is what the tokens would cost at Gemini's paid list price. The free key itself costs nothing.
+
 ## Commands
 
 ```
@@ -50,6 +52,8 @@ uv run parakh ask --engine agent "What was TCS's revenue in FY26?"   # the same,
 uv run parakh ask --engine multi "What was TCS's revenue in FY26?"   # the same, answered by the planner/answerer workflow
 uv run adk web adk_agents   # ADK's dev UI: chat with the agent and inspect each step
 uv run parakh eval --subset smoke   # score answers on the eval set (docs/EVALS.md)
+uv run parakh trace      # recent questions; `parakh trace <id>` shows one answer step by step
+uv run parakh stats      # p50/p95 latency, tokens/s and cost per question, per engine
 uv run pytest            # tests
 uv run ruff check        # lint
 uv run ruff format       # format

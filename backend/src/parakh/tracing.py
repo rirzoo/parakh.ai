@@ -9,13 +9,15 @@ thread writes them in batches, and the rest go when the process exits.
 import functools
 import inspect
 import logging
+import statistics
+from collections import defaultdict
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 
 from opentelemetry import trace
 from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor, SpanExporter, SpanExportResult
-from sqlalchemy import insert
+from sqlalchemy import func, insert, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
@@ -121,3 +123,73 @@ def traced(engine: str) -> Callable:
         return run
 
     return wrap
+
+
+def recent(session: Session, n: int = 10, engine: str | None = None) -> list[Span]:
+    """The last `n` questions asked (their root `ask` spans), newest first."""
+    query = select(Span).where(Span.parent_id.is_(None), Span.name == "ask")
+    if engine:
+        query = query.where(Span.attributes["parakh.engine"].astext == engine)
+    return list(session.scalars(query.order_by(Span.start_time.desc()).limit(n)))
+
+
+def tree(session: Session, trace_id: str) -> list[tuple[int, Span]]:
+    """A trace's spans in the order they started, each with its depth below the root.
+
+    A unique prefix of the trace id is enough, as with git commit hashes.
+    """
+    spans = session.scalars(
+        select(Span).where(Span.trace_id.startswith(trace_id)).order_by(Span.start_time)
+    ).all()
+    children = defaultdict(list)
+    for s in spans:
+        children[s.parent_id].append(s)
+    out = []
+
+    def walk(parent_id: str | None, depth: int) -> None:
+        for s in children[parent_id]:
+            out.append((depth, s))
+            walk(s.span_id, depth + 1)
+
+    walk(None, 0)
+    return out
+
+
+def model_ms(session: Session, trace_ids: list[str]) -> float:
+    """Time spent waiting on model calls in these traces, in milliseconds."""
+    return session.scalar(
+        select(func.coalesce(func.sum(Span.duration_ms), 0.0)).where(
+            Span.trace_id.in_(trace_ids), Span.name.startswith("generate_content")
+        )
+    )
+
+
+def stats(asks: list[Span], model_ms: float) -> dict[str, str]:
+    """Request metrics from root `ask` spans; `model_ms` is the model time of the answered ones."""
+    answered = [s for s in asks if s.status != "ERROR"]
+    if not answered:
+        return {"questions": str(len(asks)), "errors": str(len(asks))}
+    seconds = sorted(s.duration_ms / 1000 for s in answered)
+
+    def total(key: str) -> list:
+        return [s.attributes.get(key, 0) for s in answered]
+
+    costs = [s.attributes["parakh.cost_usd"] for s in answered if "parakh.cost_usd" in s.attributes]
+    tokens = [
+        i + o
+        for i, o in zip(total("parakh.prompt_tokens"), total("parakh.output_tokens"), strict=True)
+    ]
+    return {
+        "questions": str(len(asks)),
+        "errors": str(len(asks) - len(answered)),
+        "refused": str(sum(total("parakh.refused"))),
+        "p50 s": f"{statistics.median(seconds):.1f}",
+        "p95 s": f"{seconds[min(len(seconds) - 1, int(0.95 * len(seconds)))]:.1f}",
+        "calls/q": f"{statistics.mean(total('parakh.calls')):.2f}",
+        "tokens/q": f"{statistics.mean(tokens):.0f}",
+        # How fast the model writes: output tokens over the time spent in model calls.
+        "out tokens/s": f"{sum(total('parakh.output_tokens')) / (model_ms / 1000):.0f}"
+        if model_ms
+        else "-",
+        "$/q": f"{statistics.mean(costs):.4f}" if costs else "-",
+    }

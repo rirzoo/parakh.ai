@@ -23,7 +23,7 @@ Current state of the system. Edited in place as it changes.
 | `backend/src/parakh/agent.py` | `ask()`: the Phase 4 answerer, one ADK `LlmAgent` that calls `search_filings` and `get_figures` itself; `INSTRUCTION` is its prompt, `AgentReply` its structured answer. Also the pieces the workflow reuses: `find_passages()`, `find_figures()`, `menu()`, `to_answer()` |
 | `backend/src/parakh/multi_agent.py` | `ask()`: the Phase 5 answerer, an ADK `Workflow` graph: `planner` → parallel `retrieve` → `gather` → `answerer` |
 | `backend/adk_agents/multi/agent.py` | `root_agent` (the workflow) for `adk web adk_agents` |
-| `backend/src/parakh/tracing.py` | Traces: `PostgresSpanExporter` writes OpenTelemetry spans to the `spans` table, `setup()` turns it on for the process, `cost()` prices a request from its tokens (`PRICES`) |
+| `backend/src/parakh/tracing.py` | Traces: `PostgresSpanExporter` writes OpenTelemetry spans to the `spans` table, `setup()` turns it on for the process, `cost()` prices a request from its tokens (`PRICES`), `traced()` opens each question's root span, `recent()`/`tree()`/`stats()` read traces back for `parakh trace` and `parakh stats` |
 | `backend/src/parakh/critic.py` | `check()`: the deterministic checks the Phase 5 critic runs on a drafted `AgentReply` |
 | `backend/adk_agents/filings/agent.py` | `root_agent` for `adk web adk_agents` (ADK's dev UI) |
 | `backend/src/parakh/evals.py` | Scoring for `parakh eval`: `load()` reads an eval set, `correct()` and `citation_checks()` check an answer in code, `summary()` makes the `docs/EVALS.md` row |
@@ -177,6 +177,19 @@ ask (parakh.engine=multi)                     ask (parakh.engine=rag)
    └─ invoke_node critic
 ```
 `parakh ask` and `parakh eval` call `tracing.setup()`; tests and other commands don't, so their spans go nowhere.
+- **Reading traces:** `parakh trace` lists recent root spans (`tracing.recent()`), `parakh trace <id>` prints one trace as a tree (`tracing.tree()`: spans grouped by `parent_id`, walked depth first, in start order; a unique id prefix is enough), and `parakh stats` summarises the latest root spans per engine (`tracing.stats()`): p50/p95 of the root's duration, calls and tokens per question from its attributes, output tokens per second of time inside `generate_content` spans (`tracing.model_ms()`), and mean cost. Failed questions count as errors and are left out of the rest. The same answers in SQL:
+  ```sql
+  -- one answer, step by step
+  SELECT name, duration_ms, attributes->>'gen_ai.usage.input_tokens' AS tokens_in
+  FROM spans WHERE trace_id = '<id>' ORDER BY start_time;
+  -- the slowest kinds of step over the last day
+  SELECT split_part(name, ' ', 1) AS step, count(*), percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms) AS p95_ms
+  FROM spans WHERE start_time > now() - interval '1 day' GROUP BY 1 ORDER BY 3 DESC;
+  -- list-price cost and latency by engine
+  SELECT attributes->>'parakh.engine' AS engine, count(*), avg((attributes->>'parakh.cost_usd')::float) AS usd_per_q,
+         percentile_cont(0.5) WITHIN GROUP (ORDER BY duration_ms) / 1000 AS p50_s
+  FROM spans WHERE parent_id IS NULL AND name = 'ask' GROUP BY 1;
+  ```
 - **Cost:** `tracing.cost(model, tokens_in, tokens_out)` prices tokens at the paid list price in `PRICES` (gemini-3.5-flash-lite: $0.30 in, $2.50 out per million tokens). The free key costs nothing; this is what the same traffic would cost on a paid one. A model missing from `PRICES` has no cost.
 
 ## Data model

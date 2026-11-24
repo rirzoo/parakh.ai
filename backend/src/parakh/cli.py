@@ -296,6 +296,83 @@ def eval_(
         typer.echo(f"\nper-question log: {log}")
 
 
+@app.command(name="trace")
+def trace_(
+    trace_id: str = typer.Argument("", help="A trace id (or its start) from `parakh ask`."),
+    n: int = typer.Option(10, "-n", help="How many recent questions to list."),
+) -> None:
+    """List recent questions, or show every step of one answer with its time, tokens and cost."""
+    from sqlalchemy.orm import Session
+
+    from parakh import tracing
+    from parakh.db import get_engine
+
+    with Session(get_engine()) as session:
+        if not trace_id:
+            for s in tracing.recent(session, n):
+                a = s.attributes
+                tokens = a.get("parakh.prompt_tokens", 0) + a.get("parakh.output_tokens", 0)
+                price = f"${a['parakh.cost_usd']:.4f}" if "parakh.cost_usd" in a else "-"
+                typer.echo(
+                    f"{s.start_time.astimezone():%Y-%m-%d %H:%M}  {a['parakh.engine']:<5} "
+                    f"{s.duration_ms / 1000:5.1f} s {tokens:6} tok {price:>8}  {s.trace_id}  "
+                    + ("ERROR " if s.status == "ERROR" else "")
+                    + a["parakh.question"]
+                )
+            return
+        steps = tracing.tree(session, trace_id)
+        if not steps:
+            typer.echo(f"no trace starting with {trace_id}")
+            raise typer.Exit(1)
+        if len({s.trace_id for _, s in steps}) > 1:
+            typer.echo(f"{trace_id} starts more than one trace id: give more of it")
+            raise typer.Exit(1)
+        typer.echo(f"trace {steps[0][1].trace_id}: {steps[0][1].attributes.get('parakh.question')}")
+        for depth, s in steps:
+            a, notes = s.attributes, []
+            if "gen_ai.usage.input_tokens" in a:
+                tin, tout = (
+                    int(a["gen_ai.usage.input_tokens"]),
+                    int(a["gen_ai.usage.output_tokens"]),
+                )
+                price = tracing.cost(a.get("gen_ai.request.model", ""), tin, tout)
+                notes.append(f"{tin} + {tout} tokens" + (f", ${price:.4f}" if price else ""))
+            if s.status == "ERROR":
+                notes.append("ERROR")
+            typer.echo(
+                f"{'  ' * depth}{s.name}  {s.duration_ms:.0f} ms"
+                + (f"  ({'; '.join(notes)})" if notes else "")
+            )
+
+
+@app.command()
+def stats(
+    engine: str = typer.Option("", help="Only this engine: rag, agent or multi."),
+    last: int = typer.Option(100, help="How many of each engine's latest questions to count."),
+) -> None:
+    """Latency (p50/p95), tokens/s and cost per request, from the stored traces."""
+    from sqlalchemy.orm import Session
+
+    from parakh import tracing
+    from parakh.db import get_engine
+
+    rows = {}
+    with Session(get_engine()) as session:
+        for e in [engine] if engine else ["rag", "agent", "multi"]:
+            asks = tracing.recent(session, last, e)
+            if asks:
+                answered = [s.trace_id for s in asks if s.status != "ERROR"]
+                rows[e] = tracing.stats(asks, tracing.model_ms(session, answered))
+    if not rows:
+        typer.echo("no traces yet: `parakh ask` and `parakh eval` record them")
+        raise typer.Exit(1)
+    cols = list(max(rows.values(), key=len))
+    typer.echo("| engine | " + " | ".join(cols) + " |")
+    typer.echo("|---" * (len(cols) + 1) + "|")
+    for e, row in rows.items():
+        typer.echo(f"| {e} | " + " | ".join(row.get(c, "-") for c in cols) + " |")
+
+
 @app.callback()
 def main() -> None:
     # Forces Typer into multi-command mode so `parakh version` stays a subcommand.

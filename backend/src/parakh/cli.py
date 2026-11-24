@@ -120,6 +120,112 @@ def ask(
     )
 
 
+@app.command(name="eval")
+def eval_(
+    subset: str = typer.Option("all", help="all, or a tag such as smoke"),
+    mode: str = typer.Option("hybrid", help="Passage search: hybrid or vector."),
+    retrieval_only: bool = typer.Option(
+        False, "--retrieval-only", help="Score passage retrieval only; no Gemini calls."
+    ),
+) -> None:
+    """Run the eval set (backend/evals/v0.jsonl) and print a row for docs/EVALS.md."""
+    import datetime
+    import json
+    import subprocess
+
+    from sqlalchemy.orm import Session
+
+    from parakh import evals
+    from parakh.answer import ask as answer
+    from parakh.answer import make_client
+    from parakh.config import get_settings
+    from parakh.db import get_engine
+    from parakh.embed import Embedder
+    from parakh.question import parse
+    from parakh.retrieval import embed_question, search_passages
+
+    settings = get_settings()
+    if not retrieval_only and not settings.gemini_api_key:
+        typer.echo("set GEMINI_API_KEY in .env, or pass --retrieval-only")
+        raise typer.Exit(1)
+    cases = evals.load(subset=subset)
+    embedder = Embedder(settings.embedding_model_dir, settings.embedding_device)
+    client = None if retrieval_only else make_client(settings.gemini_api_key)
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    log = settings.data_dir / "evals" / f"{stamp}-{subset}-{mode}.jsonl"
+    log.parent.mkdir(exist_ok=True)
+
+    results = []
+    with Session(get_engine()) as session, log.open("w") as out:
+        for case in cases:
+            r = evals.Result(case)
+            q = case["question"]
+            if retrieval_only:
+                if case["kind"] == "passage":
+                    scope = parse(q)
+                    found = search_passages(
+                        session,
+                        embed_question(embedder, q),
+                        q,
+                        symbols=scope.symbols or None,
+                        years=scope.years or None,
+                        mode=mode,
+                    )
+                    r.hit = evals.gold_pages(session, [p.chunk_id for p in found], case["gold"])
+            else:
+                a = answer(session, embedder, client, q, model=settings.answer_model, mode=mode)
+                r.answer, r.correct = a, evals.correct(session, case, a)
+                r.citations = evals.citation_checks(a)
+                if case["kind"] == "passage":
+                    r.hit = evals.gold_pages(session, a.retrieved, case["gold"])
+                out.write(
+                    json.dumps(
+                        {
+                            "id": case["id"],
+                            "correct": r.correct,
+                            "hit": r.hit,
+                            "citations": r.citations,
+                            "text": a.text,
+                            "not_found": a.not_found,
+                            "sources": [s.id for s in a.sources],
+                            "bad_ids": a.bad_ids,
+                            "seconds": round(a.seconds, 1),
+                            "model": a.model_version,
+                        }
+                    )
+                    + "\n"
+                )
+            results.append(r)
+            mark = {True: "pass", False: "FAIL", None: "-"}
+            typer.echo(f"{case['id']}  answer {mark[r.correct]}  retrieval {mark[r.hit]}")
+
+    scores = evals.summary(results)
+    commit = subprocess.run(
+        ["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True
+    ).stdout.strip()
+    cols = [
+        "n",
+        "numeric",
+        "passage",
+        "citation support",
+        "refusal",
+        "false refusal",
+        "retrieval hit@10",
+        "p50 s",
+        "p95 s",
+        "tokens/q",
+        "model",
+    ]
+    typer.echo("\n| date | commit | subset | search | " + " | ".join(cols) + " |")
+    typer.echo(
+        f"| {datetime.date.today()} | `{commit}` | {subset} | {mode} | "
+        + " | ".join(scores.get(c, "-") for c in cols)
+        + " |"
+    )
+    if not retrieval_only:
+        typer.echo(f"\nper-question log: {log}")
+
+
 @app.callback()
 def main() -> None:
     # Forces Typer into multi-command mode so `parakh version` stays a subcommand.

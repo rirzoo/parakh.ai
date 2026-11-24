@@ -20,6 +20,8 @@ Current state of the system. Edited in place as it changes.
 | `backend/src/parakh/question.py` | `parse()`: the companies, fiscal years and statement (standalone/consolidated) a question names, by pattern matching |
 | `backend/src/parakh/figures.py` | `get_figure()`: one reported figure from `xbrl_facts` by company, FY, statement, concept and period; `headline_figures()`: the fixed `HEADLINE` set for some companies and years |
 | `backend/src/parakh/answer.py` | `ask()`: plain RAG, one Gemini call: retrieves passages and headline figures, numbers them as sources, and maps the ids the model cites back to their rows; `SYSTEM` is the model's instructions |
+| `backend/src/parakh/evals.py` | Scoring for `parakh eval`: `load()` reads an eval set, `correct()` and `citation_checks()` check an answer in code, `summary()` makes the `docs/EVALS.md` row |
+| `backend/evals/` | Eval sets: `v0.jsonl`, one question per line with its kind, gold answer and subsets |
 | `backend/alembic.ini`, `backend/migrations/` | Alembic migrations; `env.py` takes the URL from `Settings` and diffs against `parakh.db.Base.metadata` |
 | `docker-compose.yml` | Local Postgres 17 + pgvector (`db` service) |
 | `.env.example` | Template for `.env` (gitignored): DB credentials, `DATABASE_URL`, `GEMINI_API_KEY` |
@@ -96,6 +98,13 @@ Current state of the system. Edited in place as it changes.
 **Model and key:** `Settings.answer_model` (default `gemini-flash-latest`) and `GEMINI_API_KEY` from Google AI Studio. The client retries 429 and 5xx responses up to 6 times with exponential backoff (5 s up to 60 s), so free-tier rate limits slow a run down instead of failing it.
 
 **Untrusted text:** passage text comes from PDFs anyone could have written into, and it goes straight into the prompt. The only guard so far is the instruction to treat it as data. The deterministic checks (does the quote exist in the passage, does the number match `xbrl_facts`) are measured by `parakh eval` and move into the critic in Phase 5.
+
+## Evals
+`parakh eval` runs every question in `backend/evals/v0.jsonl` through `answer.ask()` and scores the answers in code (`evals.py`), with no model judging a model. What each kind and column means is in `docs/EVALS.md`.
+- **Gold answers** are stored in the eval file, not looked up at run time, so a parser bug that changed `xbrl_facts` would show up as a failure instead of moving the target.
+- **Numbers in prose:** `rupee_amounts()` reads every number in the answer, scaling `crore` by 10^7 and `lakh crore` by 10^12, so "Rs 2,67,021 crore" and "Rs 2.67 lakh crore" both compare with the rupee value in `xbrl_facts`. A match is within 0.5%.
+- **Retrieval hit@10** is scored from the chunk ids `ask()` retrieved, or with `--retrieval-only` from the same parse-and-search steps without the Gemini call.
+- Every answer of a full run goes to `data/evals/` as JSON lines.
 
 ## Data model
 One Postgres database holds passages, vectors and figures, so a cited passage and a reported number can be checked against each other in SQL.

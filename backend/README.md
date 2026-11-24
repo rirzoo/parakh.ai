@@ -42,6 +42,7 @@ uv run parakh version    # print the installed version
 uv run parakh inbox --symbol INFY   # sort one company's downloads from data/inbox into data/raw
 uv run parakh ingest     # load data/manifest.csv into Postgres and embed the passages (re-runs resume)
 uv run parakh ask "What was TCS's revenue in FY26?"   # a cited answer from the filings
+uv run parakh eval --subset smoke   # score answers on the eval set (docs/EVALS.md)
 uv run pytest            # tests
 uv run ruff check        # lint
 uv run ruff format       # format

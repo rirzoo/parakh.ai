@@ -12,11 +12,15 @@ Current state of the system. Edited in place as it changes.
 | `backend/src/parakh/config.py` | `Settings` (pydantic-settings): typed config from environment variables, falling back to the repo-root `.env` |
 | `backend/src/parakh/db.py` | Schema as SQLAlchemy 2 ORM models + `get_engine()` |
 | `backend/src/parakh/inbox.py` | `sort_inbox()`: identifies downloaded filings, files them under `data/raw/`, records them in `data/manifest.csv` |
+| `backend/src/parakh/xbrl.py` | `parse_facts()`: numeric facts from an iXBRL filing, in contexts without dimensions, value in rupees as filed (shown number × 10^`scale`, negated for `sign="-"`). Dimensional facts (segments, related parties) are skipped for now |
+| `backend/src/parakh/chunking.py` | `chunk_pdf()`: annual-report PDF → passages of up to 2,000 characters, each on one page and tagged with the section heading it sits under |
+| `backend/src/parakh/embed.py` | `Embedder`: runs `mxbai-embed-large-v1` (int8 OpenVINO model in `data/models/`) on the iGPU, returns 768-number unit vectors; `QUERY_PREFIX` for questions |
+| `backend/src/parakh/ingest.py` | `ingest()`: loads manifest files not yet in `documents`, one transaction per file; `embed_missing()`: embeds chunks whose `embedding` is NULL, a batch at a time; `COMPANIES` holds each symbol's display name and sector |
 | `backend/alembic.ini`, `backend/migrations/` | Alembic migrations; `env.py` takes the URL from `Settings` and diffs against `parakh.db.Base.metadata` |
 | `docker-compose.yml` | Local Postgres 17 + pgvector (`db` service) |
 | `.env.example` | Template for `.env` (gitignored): DB credentials and `DATABASE_URL` |
 | `backend/tests/` | `pytest` tests |
-| `data/` | Filings (gitignored, except `manifest.csv`). `inbox/`: fresh downloads. `raw/<SYMBOL>/FY<yy>_{annual_report.pdf, xbrl_standalone.html, xbrl_consolidated.html}`: sorted files. `manifest.csv`: one row per file. Location set by `Settings.data_dir` |
+| `data/` | Filings (gitignored, except `manifest.csv`). `inbox/`: fresh downloads. `raw/<SYMBOL>/FY<yy>_{annual_report.pdf, xbrl_standalone.html, xbrl_consolidated.html}`: sorted files. `models/`: the exported embedding model. `manifest.csv`: one row per file. Location set by `Settings.data_dir` |
 | `web/` | Next.js web app (TypeScript, npm). `DESIGN.md` beside it is the local design reference (gitignored) |
 | `web/src/app/` | Routes: `page.tsx` (`/`), `ask/page.tsx` (`/ask`), `coverage/page.tsx` (`/coverage`); `layout.tsx` (font, nav, footer); `globals.css` (design tokens) |
 | `web/src/components/` | Page components; `ui/` holds the shadcn components (popover, sheet, tabs) |
@@ -34,6 +38,28 @@ Current state of the system. Edited in place as it changes.
 - **Annual reports:** the PDF BSE serves at `xml-data/corpfiling/attachhis/<guid>.pdf`. It starts with the company's cover letter to the exchanges, which names the symbol and the report year.
 - **`parakh inbox --symbol <NSE symbol>`** sorts one company at a time from `data/inbox/`. It recognises XBRL by its `Symbol` and `NatureOfReportStandaloneConsolidated` facts and its latest context end date, and PDFs by the cover letter's "Annual Report … 20xx-yy" (and "Symbol" line, when there is one). `--symbol` names every file in the batch, because files spell symbols their own way (`BAJAJAUTO`, `M&amp;M`) and some cover letters (Infosys) print none; a file whose own symbol differs from it, ignoring case and punctuation, stays in the inbox. Recognised files move to `data/raw/<SYMBOL>/`, Chrome's `_files` folder is deleted, and `manifest.csv` gets a row (`symbol, fiscal_year, doc_type, statement, path, source_url, sha256`). A file already in the manifest (same sha256) is dropped; one whose target path is taken stays in the inbox.
 - **Current set:** 10 companies × FY25, FY26 × (annual report, standalone XBRL, consolidated XBRL) = 60 files, about 500 MB. IT: TCS, INFY, WIPRO, HCLTECH, TECHM. Auto: MARUTI, M&M, BAJAJ-AUTO, EICHERMOT, HEROMOTOCO.
+
+## Ingestion
+`parakh ingest` reads `data/manifest.csv` and, for each file whose sha256 is not yet in `documents`:
+1. Checks the file's sha256 against the manifest (stops on a mismatch: the file changed after it was recorded).
+2. Creates the company on first sight, with the name and sector from `parakh.ingest.COMPANIES` (filings spell names inconsistently, e.g. `HERO MOTOCORP LIMITED`).
+3. Inserts the `documents` row and its contents, then commits: for XBRL, every fact from `parse_facts()` into `xbrl_facts`; for an annual report, every passage from `chunk_pdf()` into `chunks`, with `embedding` left NULL. One transaction per file, so a failure leaves earlier files loaded and the failed one absent; re-running picks up from there.
+
+`xbrl_facts.fiscal_year` comes from each fact's own period end, so the prior-year balance sheet (`PY_I`) in an FY26 filing is labelled 2025. Context ids are the same in every filing: `OneD` = Jan–Mar quarter, `FourD` = full year, `OneI` = year-end instant, `PY_I` = prior year-end. A full load of the 40 XBRL files gives 9,592 facts in about 5 s.
+
+**Chunking annual reports** (`chunk_pdf()`): plain PyMuPDF text with font sizes (`page.get_text("dict")`), one process, about 2 s per report; all 20 give 21,329 chunks (about 1,300 characters on average) in about 40 s. pymupdf4llm gives better markdown but takes about 1 s per page, too heavy for a shared laptop.
+- **Headings** are found by font size: the first one to three lines of a text block, set at least 1.25× the report's most common (body) size, with at least three letters. A block that is large all the way down (a cover letter, a pull quote) is text, not a heading. This finds section titles (`Board's Report`, `Notes to the Consolidated Financial Statements`) but not bold sub-headings at body size, and some design pages yield slogans as headings.
+- **`section`** is the last heading seen, carried across pages. It is NULL before the first heading.
+- **Packing:** text blocks are joined into chunks of up to 2,000 characters (about 500 tokens). A chunk never crosses a page, because the page is what a citation opens. A new heading starts a new chunk unless the current one is under 400 characters. A block longer than 2,000 characters (a large table) is cut at line breaks.
+- **Not kept:** table structure (tables come out as lines of text; XBRL holds the statement figures) and the position on the page (bbox).
+
+**Embedding** (`embed_missing()`, the last step of `parakh ingest`): selects chunks with `embedding IS NULL` in id order (one report after another), 256 at a time (`embed.BATCH`), embeds them and commits each batch, so a stopped run resumes where it left off. All 21,329 chunks take about 30 minutes on the laptop's iGPU (about 680 a minute sustained).
+- **Model:** `mixedbread-ai/mxbai-embed-large-v1` (335M parameters, BERT-large, Apache 2.0), exported once to an int8 OpenVINO model in `data/models/mxbai-embed-large-v1-int8/` (323 MB; command in `backend/README.md`). Runtime dependencies are only `openvino` and `tokenizers`; PyTorch is needed for the export alone, run through `uvx`.
+- **Device:** `Settings.embedding_device`, `GPU` (Intel Arc iGPU) by default; `CPU` on a machine without one, e.g. the server embedding questions. The NPU compiles this model in about 10 minutes and then returns wrong vectors (cosine about 0.3 against CPU), so it isn't used. iGPU and CPU vectors agree (cosine 0.9999).
+- **Vector:** the `[CLS]` token's output, cut from 1024 to 768 numbers (the model is Matryoshka-trained, so the first ones carry most of the meaning), then scaled to length 1.
+- **Speed:** texts are tokenized, sorted by token count and run 16 at a time. Each batch is padded up to the smallest of four widths (128, 256, 384, 512 tokens) that fits its longest text; one model is compiled per width (about 9 s in all), each with a few requests in flight, and results are read in the main thread. That gives 800–1,000 passages a minute in short tests and about 680 sustained, against about 490 with everything padded to 512. Padding is masked out, so it doesn't change the vectors (cosine ≥ 0.997). Letting every batch have its own width (dynamic shapes) made the GPU plugin compile kernels for each new shape, which was several times slower, and reading its output buffers crashed the process.
+- **Limit:** the model reads at most 512 tokens. About 8% of chunks are longer (mostly number-dense tables, about 1.5 characters a token) and are embedded from their first 512 tokens; their full text is still stored and found by full-text search.
+- **Questions** (Phase 3) must start with `QUERY_PREFIX` ("Represent this sentence for searching relevant passages: ") and use the same model file; changing the model means re-embedding every chunk.
 
 ## Data model
 One Postgres database holds passages, vectors and figures, so a cited passage and a reported number can be checked against each other in SQL.

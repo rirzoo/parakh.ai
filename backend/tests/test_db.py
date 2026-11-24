@@ -1,22 +1,6 @@
-import pytest
 from sqlalchemy import func, select
-from sqlalchemy.exc import OperationalError
-from sqlalchemy.orm import Session
 
-from parakh.db import EMBEDDING_DIM, Chunk, Company, Document, get_engine
-
-
-@pytest.fixture
-def session():
-    """Session inside a transaction that is always rolled back: tests leave no rows behind."""
-    try:
-        conn = get_engine().connect()
-    except OperationalError:
-        pytest.skip("Postgres not running (docker compose up -d --wait)")
-    trans = conn.begin()
-    yield Session(bind=conn)
-    trans.rollback()
-    conn.close()
+from parakh.db import EMBEDDING_DIM, Chunk, Company, Document
 
 
 def one_hot(i: int) -> list[float]:
@@ -57,14 +41,15 @@ def test_vector_and_full_text_search(session):
     )
     session.flush()
 
+    # Only this test's chunks: the database may already hold real filings.
+    mine = select(Chunk.page).where(Chunk.document_id == doc.id)
+
     # Semantic: nearest chunk by cosine distance to a query vector.
-    nearest = session.scalar(
-        select(Chunk.page).order_by(Chunk.embedding.cosine_distance(one_hot(1)))
-    )
+    nearest = session.scalar(mine.order_by(Chunk.embedding.cosine_distance(one_hot(1))))
     assert nearest == 42
 
     # Lexical: Postgres full-text on the generated tsv column ("shortage" stems to match).
     pages = session.scalars(
-        select(Chunk.page).where(Chunk.tsv.op("@@")(func.plainto_tsquery("english", "shortage")))
+        mine.where(Chunk.tsv.op("@@")(func.plainto_tsquery("english", "shortage")))
     ).all()
     assert pages == [10]

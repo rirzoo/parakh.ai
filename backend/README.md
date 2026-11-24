@@ -17,12 +17,26 @@ Then create the tables with `uv run alembic upgrade head`. Tests that need the d
 
 `uv sync` creates `.venv` with Python 3.12 and installs the exact versions in `uv.lock`, plus `parakh` itself in editable mode. Settings come from environment variables first, then from the repo-root `.env`.
 
+## Embedding model
+
+`parakh ingest` embeds passages on this machine using mxbai-embed-large-v1. Export the model once, from the repo root, to an int8 OpenVINO model in `data/models/`. The export downloads about 0.7 GB of weights, plus PyTorch, which is used only for the export. `uvx` keeps both out of the project.
+
+```
+uvx --index-strategy unsafe-best-match --index https://download.pytorch.org/whl/cpu \
+  --from "optimum-intel[openvino]" --with torch optimum-cli export openvino \
+  --model mixedbread-ai/mxbai-embed-large-v1 --task feature-extraction --weight-format int8 \
+  data/models/mxbai-embed-large-v1-int8
+```
+
+The model runs on an Intel iGPU by default. On a machine without one, set `EMBEDDING_DEVICE=CPU` in `.env`.
+
 ## Commands
 
 ```
 uv run parakh --help     # list commands
 uv run parakh version    # print the installed version
 uv run parakh inbox --symbol INFY   # sort one company's downloads from data/inbox into data/raw
+uv run parakh ingest     # load data/manifest.csv into Postgres and embed the passages (re-runs resume)
 uv run pytest            # tests
 uv run ruff check        # lint
 uv run ruff format       # format

@@ -6,9 +6,11 @@ import logging
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from functools import cache
+from itertools import dropwhile, takewhile
 from typing import Annotated, Literal
 
-from fastapi import Depends, FastAPI, HTTPException
+import pymupdf
+from fastapi import Depends, FastAPI, HTTPException, Path, Query, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from opentelemetry.sdk.trace import ReadableSpan
@@ -19,8 +21,8 @@ from sqlalchemy.orm import Session
 
 from parakh import auth, tracing
 from parakh.answer import Answer
-from parakh.config import get_settings
-from parakh.db import Chunk, User, get_engine
+from parakh.config import ROOT, get_settings
+from parakh.db import Chunk, Company, Document, User, get_engine
 from parakh.question import parse
 
 log = logging.getLogger(__name__)
@@ -251,3 +253,88 @@ async def ask(
         session.execute(select(Chunk.id, Chunk.document_id).where(Chunk.id.in_(chunk_ids))).all()
     )
     yield ServerSentEvent(event="answer", data=answer_json(a, document_ids))
+
+
+@app.get("/documents/{document_id}/page/{page}")
+def page_image(document_id: int, page: int, user: CurrentUser, session: DB) -> Response:
+    """One page of an annual report as a PNG: what a passage citation opens."""
+    row = session.execute(
+        select(Document.path, Company.symbol)
+        .join(Company)
+        .where(Document.id == document_id, Document.doc_type == "annual_report")
+    ).first()
+    if not row:
+        raise HTTPException(404, "no such annual report")
+    if not auth.allowed(user, [row.symbol]):
+        raise HTTPException(403, f"you can see {', '.join(user.symbols)} only")
+    with pymupdf.open(get_settings().data_dir / row.path) as pdf:
+        if not 1 <= page <= pdf.page_count:
+            raise HTTPException(404, f"the report has pages 1 to {pdf.page_count}")
+        png = pdf[page - 1].get_pixmap(dpi=144).tobytes("png")  # 2x the PDF's 72 dpi
+    # Filed reports never change, so the browser may keep the page; "private": not proxies.
+    return Response(
+        png, media_type="image/png", headers={"Cache-Control": "private, max-age=86400"}
+    )
+
+
+@app.get("/traces")
+def traces(user: CurrentUser, session: DB, n: int = Query(20, le=100)) -> list[dict]:
+    """This user's latest questions, newest first."""
+    return [
+        {
+            "traceId": s.trace_id,
+            "time": s.start_time.isoformat(),
+            "engine": s.attributes.get("parakh.engine"),
+            "question": s.attributes.get("parakh.question"),
+            "seconds": round(s.duration_ms / 1000, 1),
+            "tokens": s.attributes.get("parakh.prompt_tokens", 0)
+            + s.attributes.get("parakh.output_tokens", 0),
+            "costUsd": s.attributes.get("parakh.cost_usd"),
+            "status": s.status,
+        }
+        for s in tracing.recent(session, n, user=user.email)
+    ]
+
+
+@app.get("/traces/{trace_id}")
+def trace_steps(
+    trace_id: Annotated[str, Path(pattern="^[0-9a-f]{32}$")], user: CurrentUser, session: DB
+) -> list[dict]:
+    """Every step of one of this user's answers, in order, with its depth in the tree."""
+    steps = tracing.tree(session, trace_id)  # the full id: a prefix could match someone else's
+    if not any(s.attributes.get("parakh.user") == user.email for _, s in steps):
+        raise HTTPException(404, "no such trace of yours")  # 404 either way: no probing for ids
+    return [
+        {
+            "depth": depth,
+            "name": s.name,
+            "start": s.start_time.isoformat(),
+            "ms": round(s.duration_ms),
+            "status": s.status,
+            "attributes": s.attributes,  # tokens, model, and the prompts and replies themselves
+        }
+        for depth, s in steps
+    ]
+
+
+def eval_runs(markdown: str) -> list[dict]:
+    """The "Runs" table of docs/EVALS.md as one dict per row, keyed by its header."""
+    lines = markdown.split("\n## Runs\n", 1)[1].splitlines()
+    table = list(
+        takewhile(
+            lambda line: line.startswith("|"),
+            dropwhile(lambda line: not line.startswith("|"), lines),
+        )
+    )
+
+    def cells(line: str) -> list[str]:
+        return [c.strip().strip("`") for c in line.strip("|").split("|")]
+
+    header = cells(table[0])
+    return [dict(zip(header, cells(line), strict=True)) for line in table[2:]]
+
+
+@app.get("/evals")
+def evals(user: CurrentUser) -> list[dict]:
+    """Every recorded eval run (docs/EVALS.md, the record PRs are judged by), oldest first."""
+    return eval_runs((ROOT / "docs" / "EVALS.md").read_text())

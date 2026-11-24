@@ -146,12 +146,16 @@ def traced(engine: str) -> Callable:
     return wrap
 
 
-def recent(session: Session, n: int = 10, engine: str | None = None) -> list[Span]:
+def recent(
+    session: Session, n: int = 10, engine: str | None = None, user: str | None = None
+) -> list[Span]:
     """The last `n` questions asked (their `ask` spans), newest first."""
     # Not "parent_id is null": through the API, `ask` sits under FastAPI's `POST /ask` span.
     query = select(Span).where(Span.name == "ask")
     if engine:
         query = query.where(Span.attributes["parakh.engine"].astext == engine)
+    if user:
+        query = query.where(Span.attributes["parakh.user"].astext == user)
     return list(session.scalars(query.order_by(Span.start_time.desc()).limit(n)))
 
 

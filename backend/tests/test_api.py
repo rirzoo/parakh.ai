@@ -5,10 +5,12 @@ from decimal import Decimal
 import jwt
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
 from parakh import api, auth, tracing
 from parakh.answer import Answer, Source
-from parakh.db import Span, User
+from parakh.config import get_settings
+from parakh.db import Company, Document, Span, User
 from parakh.figures import Figure
 from parakh.retrieval import Passage
 
@@ -200,3 +202,77 @@ def test_ask_refuses_once_the_daily_budget_is_spent(client, engine, session):
     session.flush()
     r = ask(client, "What was TCS's revenue in FY26?")
     assert r.status_code == 429 and "50000" in r.json()["detail"]
+
+
+def report_id(session, symbol):
+    """The id of an ingested annual report of this company whose PDF is on disk, else skip."""
+    row = session.execute(
+        select(Document.id, Document.path)
+        .join(Company)
+        .where(Company.symbol == symbol, Document.doc_type == "annual_report")
+    ).first()
+    if not row or not (get_settings().data_dir / row.path).exists():
+        pytest.skip(f"no {symbol} annual report ingested with its PDF")
+    return row.id
+
+
+def test_a_cited_page_comes_back_as_an_image(client, session):
+    token = login(client).json()["access_token"]
+    tcs = report_id(session, "TCS")
+
+    r = client.get(f"/documents/{tcs}/page/1", headers=bearer(token))
+    assert r.status_code == 200 and r.content.startswith(b"\x89PNG")
+    assert client.get(f"/documents/{tcs}/page/99999", headers=bearer(token)).status_code == 404
+    infy = client.get(f"/documents/{report_id(session, 'INFY')}/page/1", headers=bearer(token))
+    assert infy.status_code == 403  # a company this user can't see
+
+
+def span(span_id, trace_id, name, user=None, parent=None):
+    attributes = {"parakh.engine": "rag", "parakh.question": f"q {trace_id[0]}"}
+    if user:
+        attributes["parakh.user"] = user
+    return Span(
+        span_id=span_id,
+        trace_id=trace_id,
+        parent_id=parent,
+        name=name,
+        start_time=datetime.now(UTC),
+        end_time=datetime.now(UTC),
+        duration_ms=1500.0,
+        status="UNSET",
+        attributes=attributes,
+    )
+
+
+def test_users_see_only_their_own_traces(client, session):
+    mine, theirs = "a" * 32, "b" * 32
+    session.add_all(
+        [
+            span("1" * 16, mine, "ask", user="tcs@x.test"),
+            span("2" * 16, mine, "retrieve", parent="1" * 16),
+            span("3" * 16, theirs, "ask", user="other@x.test"),
+        ]
+    )
+    session.flush()
+    headers = bearer(login(client).json()["access_token"])
+
+    listed = client.get("/traces", headers=headers).json()
+    assert [t["traceId"] for t in listed] == [mine] and listed[0]["seconds"] == 1.5
+    steps = client.get(f"/traces/{mine}", headers=headers).json()
+    assert [(s["depth"], s["name"]) for s in steps] == [(0, "ask"), (1, "retrieve")]
+    assert client.get(f"/traces/{theirs}", headers=headers).status_code == 404
+    assert client.get(f"/traces/{mine[:12]}", headers=headers).status_code == 422  # full ids only
+
+
+def test_evals_lists_every_recorded_run(client):
+    runs = client.get("/evals", headers=bearer(login(client).json()["access_token"])).json()
+
+    assert runs[0]["commit"] == "de5e27d" and runs[0]["numeric"] == "100% (5/5)"
+    assert {"date", "subset", "engine", "p50 s", "tokens/q", "model"} <= set(runs[-1])
+
+
+def test_eval_runs_reads_only_the_runs_table():
+    before = "# x\n| a | b |\n|---|---|\n| 0 | 0 |\n"
+    after = "\nnote\n| c |\n"
+    markdown = before + "## Runs\n\n| a | b |\n|---|---|\n| `1` | 2 |\n" + after
+    assert api.eval_runs(markdown) == [{"a": "1", "b": "2"}]

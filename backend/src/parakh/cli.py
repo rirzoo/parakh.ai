@@ -84,7 +84,9 @@ def ask(
     if not settings.gemini_api_key:
         typer.echo("set GEMINI_API_KEY in .env (a key from Google AI Studio)")
         raise typer.Exit(1)
-    embedder = Embedder(settings.embedding_model_dir, settings.embedding_device)
+    # Questions are embedded one at a time, which gains nothing from the iGPU, and the GPU
+    # plugin sometimes fails mid-run (CL_OUT_OF_RESOURCES). CPU vectors match (cosine 0.9999).
+    embedder = Embedder(settings.embedding_model_dir, "CPU")
     client = make_client(settings.gemini_api_key)
     with Session(get_engine()) as session:
         a = answer(session, embedder, client, question, model=settings.answer_model, mode=mode)
@@ -151,7 +153,9 @@ def eval_(
         typer.echo("set GEMINI_API_KEY in .env, or pass --retrieval-only")
         raise typer.Exit(1)
     cases = evals.load(subset=subset)
-    embedder = Embedder(settings.embedding_model_dir, settings.embedding_device)
+    # Questions are embedded one at a time, which gains nothing from the iGPU, and the GPU
+    # plugin sometimes fails mid-run (CL_OUT_OF_RESOURCES). CPU vectors match (cosine 0.9999).
+    embedder = Embedder(settings.embedding_model_dir, "CPU")
     client = None if retrieval_only else make_client(settings.gemini_api_key)
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     log = settings.data_dir / "evals" / f"{stamp}-{subset}-{mode}.jsonl"

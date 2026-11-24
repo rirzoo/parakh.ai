@@ -85,7 +85,7 @@ Current state of the system. Edited in place as it changes.
 
 **Figures** (`figures.py`): `get_figure(session, symbol, fiscal_year, statement, concept, period)` reads one row of `xbrl_facts`. `period` maps to the filing's context: `year` → `FourD` (Apr–Mar), `quarter` → `OneD` (Jan–Mar), `year_end` → `OneI` (31 March). `headline_figures()` returns the fixed `HEADLINE` list (33 concept/period pairs: revenue, expenses, profit, EPS, cash flows, dividends paid, balance-sheet totals) for the companies and years a question names, in one query. Standalone filings have no "attributable to owners" line, so they give 32 of the 33. Values stay as filed: rupees, or rupees per share for EPS.
 
-**Speed:** a question takes about 0.5 s to embed and 0.1 s to search (hybrid) once the model is loaded; loading compiles four input widths, about 10 s.
+**Speed:** `parakh ask` and `parakh eval` embed questions on the CPU: one question at a time gains nothing from the iGPU, and the GPU plugin sometimes failed mid-run with `CL_OUT_OF_RESOURCES`. Loading takes about 4 s and each question about 4-5 s, because the compiled model always runs a full batch of 16 rows; a hybrid search takes about 0.1 s.
 
 ## Answering (plain RAG)
 `parakh ask "<question>"` calls `answer.ask()`, which makes one Gemini call with no tools (agents come in Phase 4):

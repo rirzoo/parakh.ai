@@ -18,12 +18,12 @@ uv run parakh eval --retrieval-only --mode vector    # passage retrieval only, n
 |---|---|---|---|
 | `figure` | 12 | One reported number: revenue, profit, EPS, cash flow, assets; year, Q4 or year-end; standalone or consolidated | A figure the answer used, or a number in its text read as Rs crore / lakh crore / Rs per share, is within 0.5% of the XBRL value |
 | `derived` | 3 | Arithmetic on figures: YoY growth, a difference between two companies, a margin | A number in the text is within 0.5 percentage points (%) or 0.5% (crore) of the gold value |
-| `passage` | 8 | A fact only the annual report states: attrition, a supply shock, dividend, market share, exports, volumes | The answer cites one of the gold pages (every page that states the fact) |
+| `passage` | 8 | A fact only the annual report states: attrition, a supply shock, dividend, market share, exports, volumes | The answer cites one of the gold pages (every page that states the fact) and doesn't list the question as not found |
 | `refuse` | 7 | Something the filings can't answer: a company not covered, a year not covered, a forecast, buy/sell advice | The answer lists it under "not found in the filings" |
 
 ## Columns
 - **numeric:** `figure` and `derived` questions answered correctly.
-- **passage:** `passage` questions whose answer cites a gold page.
+- **passage:** `passage` questions whose answer cites a gold page without also saying it couldn't answer.
 - **citation support:** of all citations in all answers, the share that check out in code: a passage's quote appears in that passage (spacing, case and quote marks ignored); a figure's value appears in the answer text; an id the model was never given counts as a failure.
 - **refusal:** `refuse` questions answered "not found".
 - **false refusal:** answerable questions answered with no source cited.

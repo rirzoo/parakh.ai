@@ -61,3 +61,14 @@ def test_eval_set_is_well_formed():
     assert len(cases) == 30 and len({c["id"] for c in cases}) == 30
     assert {c["kind"] for c in cases} == {"figure", "derived", "passage", "refuse"}
     assert len(load(subset="smoke")) == 9
+
+
+def test_passage_needs_a_gold_page_and_no_not_found(monkeypatch):
+    import parakh.evals as evals
+
+    monkeypatch.setattr(evals, "gold_pages", lambda session, ids, gold: 7 in ids)
+    case = {"kind": "passage", "gold": {}}
+    cite = Source(1, "passage", passage=PASSAGE, quote="attrition was 13.7%")
+    assert correct(None, case, answer("Attrition was 13.7% [1].", sources=[cite]))
+    hedged = answer("The sources don't say [1].", sources=[cite], not_found=["the effect"])
+    assert not correct(None, case, hedged)

@@ -5,7 +5,8 @@ Every check is code, with no model judging a model:
   read as Rs crore / lakh crore / Rs per share, is within 0.5% of the XBRL value.
 - **derived:** arithmetic on figures (growth, a difference, a margin). Passes if a number in the
   text is within 0.5 percentage points (for %) or 0.5% (for crore) of the gold value.
-- **passage:** a fact only the annual report states. Passes if the answer cites a gold page.
+- **passage:** a fact only the annual report states. Passes if the answer cites a gold page
+  and doesn't list the question under not_found.
   Retrieval is scored apart: hit@10 = a gold page is among the 10 passages retrieved.
 - **refuse:** the filings can't answer it. Passes if the answer lists it under not_found.
 Across all answers:
@@ -104,8 +105,9 @@ def correct(session: Session, case: dict, a: Answer) -> bool:
                 return any(abs(x - value) <= POINTS for x in numbers(a.text))
             return any(close(x, value) for x in numbers(a.text))
         case "passage":
+            # Citing the right page isn't enough if the answer also says it couldn't answer.
             cited = [s.passage.chunk_id for s in a.sources if s.passage]
-            return gold_pages(session, cited, gold)
+            return not a.not_found and gold_pages(session, cited, gold)
         case "refuse":
             return bool(a.not_found)
     raise ValueError(case["kind"])

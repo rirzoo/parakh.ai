@@ -21,6 +21,7 @@ Current state of the system. Edited in place as it changes.
 | `backend/src/parakh/figures.py` | `get_figure()`: one reported figure from `xbrl_facts` by company, FY, statement, concept and period; `headline_figures()`: the fixed `HEADLINE` set for some companies and years |
 | `backend/src/parakh/answer.py` | `ask()`: plain RAG, one Gemini call: retrieves passages and headline figures, numbers them as sources, and maps the ids the model cites back to their rows; `SYSTEM` is the model's instructions |
 | `backend/src/parakh/agent.py` | `ask()`: the Phase 4 answerer, one ADK `LlmAgent` that calls `search_filings` and `get_figures` itself; `INSTRUCTION` is its prompt, `AgentReply` its structured answer |
+| `backend/src/parakh/critic.py` | `check()`: the deterministic checks the Phase 5 critic runs on a drafted `AgentReply` |
 | `backend/adk_agents/filings/agent.py` | `root_agent` for `adk web adk_agents` (ADK's dev UI) |
 | `backend/src/parakh/evals.py` | Scoring for `parakh eval`: `load()` reads an eval set, `correct()` and `citation_checks()` check an answer in code, `summary()` makes the `docs/EVALS.md` row |
 | `backend/evals/` | Eval sets: `v0.jsonl`, one question per line with its kind, gold answer and subsets |
@@ -118,7 +119,13 @@ Current state of the system. Edited in place as it changes.
 
 **Untrusted text:** passages now reach a model that can call tools. The tools only read, the instruction says tool results are data, and the cap limits how many calls a planted instruction could trigger.
 
-## Evals
+## Critic checks
+`critic.check(reply, rows)` reads a drafted `AgentReply` and the rows behind its source ids, and returns what is wrong, one plain sentence per problem. No model is involved:
+- every cited id was handed out, and every claim cites at least one source;
+- every cited passage has a quote, and the quote is in the passage (`evals.norm`: spacing, case and quote marks ignored);
+- every cited figure's value is stated in the claims citing it, within 0.5%. Rupee amounts are read with their scale (`evals.rupee_amounts`), so "lakh crore" for a crore figure fails: the unit check;
+- a claim that cites figures and names a company or fiscal year (`question.parse`) names at least one that its figures are for. Passages are exempt, since an annual report discusses other years and subsidiaries.
+
 `parakh eval` runs every question in `backend/evals/v0.jsonl` through `answer.ask()`, or `agent.ask()` with `--engine agent`, and scores the answers in code (`evals.py`), with no model judging a model. What each kind and column means is in `docs/EVALS.md`.
 - **Gold answers** are stored in the eval file, not looked up at run time, so a parser bug that changed `xbrl_facts` would show up as a failure instead of moving the target.
 - **Numbers in prose:** `rupee_amounts()` reads every number in the answer, scaling `crore` by 10^7 and `lakh crore` by 10^12, so "Rs 2,67,021 crore" and "Rs 2.67 lakh crore" both compare with the rupee value in `xbrl_facts`. A match is within 0.5%.

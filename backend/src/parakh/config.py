@@ -12,7 +12,10 @@ class Settings(BaseSettings):
 
     database_url: str
     data_dir: Path = ROOT / "data"
-    gemini_api_key: str | None = None  # from aistudio.google.com; embeddings are skipped without it
+    # Embedding model exported to OpenVINO (see backend/README.md), and where it runs:
+    # GPU on the laptop (Arc iGPU), CPU on a server without one.
+    embedding_model_dir: Path = ROOT / "data" / "models" / "mxbai-embed-large-v1-int8"
+    embedding_device: str = "GPU"
 
 
 def get_settings() -> Settings:

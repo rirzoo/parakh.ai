@@ -7,8 +7,7 @@ The Python package behind parakh.ai: ingestion, retrieval, agents, and the API. 
 From the repo root:
 
 ```
-cp .env.example .env          # then set POSTGRES_PASSWORD and the same password in DATABASE_URL,
-                              # and GEMINI_API_KEY (aistudio.google.com) for embeddings
+cp .env.example .env          # then set POSTGRES_PASSWORD and the same password in DATABASE_URL
 docker compose up -d --wait   # Postgres 17 + pgvector on localhost:5432
 cd backend
 uv sync
@@ -17,6 +16,19 @@ uv sync
 Then create the tables with `uv run alembic upgrade head`. Tests that need the database skip themselves when Postgres isn't running.
 
 `uv sync` creates `.venv` with Python 3.12 and installs the exact versions in `uv.lock`, plus `parakh` itself in editable mode. Settings come from environment variables first, then from the repo-root `.env`.
+
+## Embedding model
+
+`parakh ingest` embeds passages on this machine using mxbai-embed-large-v1. Export the model once, from the repo root, to an int8 OpenVINO model in `data/models/`. The export downloads about 0.7 GB of weights, plus PyTorch, which is used only for the export. `uvx` keeps both out of the project.
+
+```
+uvx --index-strategy unsafe-best-match --index https://download.pytorch.org/whl/cpu \
+  --from "optimum-intel[openvino]" --with torch optimum-cli export openvino \
+  --model mixedbread-ai/mxbai-embed-large-v1 --task feature-extraction --weight-format int8 \
+  data/models/mxbai-embed-large-v1-int8
+```
+
+The model runs on an Intel iGPU by default. On a machine without one, set `EMBEDDING_DEVICE=CPU` in `.env`.
 
 ## Commands
 

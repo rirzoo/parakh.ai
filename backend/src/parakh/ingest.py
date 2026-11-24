@@ -85,9 +85,12 @@ def embed_missing(
     session: Session, embed: Callable[[list[str]], list[list[float]]]
 ) -> Iterator[int]:
     """Embed chunks that have no embedding yet, BATCH at a time, committing each batch.
-    Yields the batch size. If it stops (quota, network), a re-run carries on from there."""
+    Yields the batch size. If it stops, a re-run carries on from there."""
     while rows := session.execute(
-        select(Chunk.id, Chunk.text).where(Chunk.embedding.is_(None)).limit(BATCH)
+        select(Chunk.id, Chunk.text)
+        .where(Chunk.embedding.is_(None))
+        .order_by(Chunk.id)  # one report after another, so partial runs cover whole reports
+        .limit(BATCH)
     ).all():
         vectors = embed([r.text for r in rows])
         session.execute(

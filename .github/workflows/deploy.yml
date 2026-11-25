@@ -49,7 +49,7 @@ jobs:
             --service-account "$RUNTIME" --add-cloudsql-instances "$SQL" --set-secrets "$SECRETS" \
             --add-volume name=data,type=cloud-storage,bucket="$BUCKET",readonly=true \
             --add-volume-mount volume=data,mount-path=/data \
-            --cpu 2 --memory 2Gi --timeout 300 --min-instances 0 --max-instances 2 \
+            --cpu 2 --memory 4Gi --timeout 300 --min-instances 0 --max-instances 2 \
             --allow-unauthenticated
 
       - name: Update the ingest job (run it by hand when filings change)

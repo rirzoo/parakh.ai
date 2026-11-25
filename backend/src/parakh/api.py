@@ -31,6 +31,9 @@ log = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     tracing.setup()  # every answer is traced; the budget is counted from the traces
+    # Load the embedding model now, before the server takes requests, not inside the first
+    # question: on Cloud Run that load reads ~0.3 GB through the bucket mount.
+    await asyncio.to_thread(_embedder)
     yield
 
 

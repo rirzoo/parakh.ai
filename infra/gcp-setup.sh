@@ -53,8 +53,13 @@ if ! gcloud sql users list --instance "$SQL" --format 'value(name)' | grep -qx p
     "$password" "$PROJECT" "$REGION" "$SQL" | new_secret DATABASE_URL
 fi
 if ! quietly gcloud secrets describe GEMINI_API_KEY; then
-  read -rsp "Gemini API key (Google AI Studio): " key && echo
-  printf '%s' "$key" | new_secret GEMINI_API_KEY
+  if [ -t 0 ]; then
+    read -rsp "Gemini API key (Google AI Studio): " key && echo
+    printf '%s' "$key" | new_secret GEMINI_API_KEY
+  else  # no terminal to type it into: say how, carry on, and re-run afterwards for its access
+    echo "!! GEMINI_API_KEY is missing. Create it, then re-run this script:"
+    echo "   printf '%s' 'YOUR_KEY' | gcloud secrets create GEMINI_API_KEY --data-file=-"
+  fi
 fi
 python3 -c 'import secrets; print(secrets.token_urlsafe(48), end="")' | new_secret JWT_SECRET
 
@@ -67,8 +72,8 @@ bind() { gcloud projects add-iam-policy-binding "$PROJECT" --condition None --qu
   --member "serviceAccount:$1" --role "$2" >/dev/null; }
 bind "$RUNTIME" roles/cloudsql.client
 for s in DATABASE_URL GEMINI_API_KEY JWT_SECRET; do
-  gcloud secrets add-iam-policy-binding "$s" --quiet >/dev/null \
-    --member "serviceAccount:$RUNTIME" --role roles/secretmanager.secretAccessor
+  quietly gcloud secrets describe "$s" && gcloud secrets add-iam-policy-binding "$s" --quiet \
+    --member "serviceAccount:$RUNTIME" --role roles/secretmanager.secretAccessor >/dev/null
 done
 gcloud storage buckets add-iam-policy-binding "gs://$BUCKET" --quiet >/dev/null \
   --member "serviceAccount:$RUNTIME" --role roles/storage.objectViewer

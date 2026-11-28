@@ -1,5 +1,5 @@
-# Builds the image and deploys the API (parakh-api) and the ingest job (parakh-ingest) to
-# Cloud Run on every push to main. Does nothing until infra/gcp-setup.sh has run and the four
+# Builds the images and deploys the API (parakh-api), the ingest job (parakh-ingest) and the
+# web app (parakh-web) to Cloud Run on every push to main. Does nothing until infra/gcp-setup.sh has run and the four
 # GCP_* repository variables are set (docs/ARCHITECTURE.md, "Deploy").
 name: deploy
 
@@ -23,6 +23,8 @@ jobs:
       IMAGE: ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT }}/parakh/parakh:${{ github.sha }}
       SQL: ${{ vars.GCP_PROJECT }}:${{ vars.GCP_REGION }}:parakh-db
       RUNTIME: parakh-run@${{ vars.GCP_PROJECT }}.iam.gserviceaccount.com
+      WEB_IMAGE: ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT }}/parakh/parakh-web:${{ github.sha }}
+      WEB_RUNTIME: parakh-web@${{ vars.GCP_PROJECT }}.iam.gserviceaccount.com
       BUCKET: ${{ vars.GCP_PROJECT }}-parakh-data
       SECRETS: DATABASE_URL=DATABASE_URL:latest,GEMINI_API_KEY=GEMINI_API_KEY:latest,JWT_SECRET=JWT_SECRET:latest
     steps:
@@ -73,3 +75,24 @@ jobs:
           code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$url/auth/token" \
             -H 'Content-Type: application/json' -d '{"email": "smoke@test", "password": "x"}')
           test "$code" = 401
+
+      - name: Build and push the web image
+        run: |  # data/manifest.csv (the only committed file in data/) builds the /coverage page
+          docker build -t "$WEB_IMAGE" --build-context data=./data -f web/Dockerfile web
+          docker push "$WEB_IMAGE"
+
+      - name: Deploy the web app
+        run: |  # it calls the API as the guest user; visitors never sign in
+          api=$(gcloud run services describe parakh-api --region "$REGION" --format 'value(status.url)')
+          gcloud run deploy parakh-web --image "$WEB_IMAGE" --region "$REGION" \
+            --service-account "$WEB_RUNTIME" \
+            --set-env-vars "API_URL=$api,GUEST_EMAIL=guest@parakh.ai" \
+            --set-secrets GUEST_PASSWORD=GUEST_PASSWORD:latest \
+            --cpu 1 --memory 512Mi --timeout 300 --min-instances 0 --max-instances 2 \
+            --allow-unauthenticated
+
+      - name: Smoke test the web app
+        run: |  # /evals shows its "Latest run" only if the guest's login and the API call worked
+          url=$(gcloud run services describe parakh-web --region "$REGION" --format 'value(status.url)')
+          curl -sf -o /dev/null "$url/"
+          curl -sf "$url/evals" | grep -q "Latest run"

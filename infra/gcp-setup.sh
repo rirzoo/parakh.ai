@@ -17,6 +17,7 @@ SQL=parakh-db
 BUCKET=$PROJECT-parakh-data
 RUNTIME=parakh-run@$PROJECT.iam.gserviceaccount.com   # what the API and the ingest job run as
 DEPLOYER=parakh-deploy@$PROJECT.iam.gserviceaccount.com  # what GitHub Actions deploys as
+WEB=parakh-web@$PROJECT.iam.gserviceaccount.com        # what the web app runs as
 
 gcloud config set project "$PROJECT"
 quietly() { "$@" >/dev/null 2>&1; }
@@ -62,12 +63,16 @@ if ! quietly gcloud secrets describe GEMINI_API_KEY; then
   fi
 fi
 python3 -c 'import secrets; print(secrets.token_urlsafe(48), end="")' | new_secret JWT_SECRET
+# The web app signs in to the API as one guest user with this password (added below, "Done").
+python3 -c 'import secrets; print(secrets.token_urlsafe(24), end="")' | new_secret GUEST_PASSWORD
 
 echo "== Service accounts, each with only what it needs"
 quietly gcloud iam service-accounts describe "$RUNTIME" ||
   gcloud iam service-accounts create parakh-run --display-name "parakh API and ingest job"
 quietly gcloud iam service-accounts describe "$DEPLOYER" ||
   gcloud iam service-accounts create parakh-deploy --display-name "parakh GitHub deploys"
+quietly gcloud iam service-accounts describe "$WEB" ||
+  gcloud iam service-accounts create parakh-web --display-name "parakh web app"
 bind() { gcloud projects add-iam-policy-binding "$PROJECT" --condition None --quiet \
   --member "serviceAccount:$1" --role "$2" >/dev/null; }
 bind "$RUNTIME" roles/cloudsql.client
@@ -82,6 +87,11 @@ gcloud artifacts repositories add-iam-policy-binding parakh --location "$REGION"
   --member "serviceAccount:$DEPLOYER" --role roles/artifactregistry.writer >/dev/null
 gcloud iam service-accounts add-iam-policy-binding "$RUNTIME" --quiet >/dev/null \
   --member "serviceAccount:$DEPLOYER" --role roles/iam.serviceAccountUser  # deploy *as* runtime
+# The web app reads one secret, the guest's password, and nothing else: no database, no bucket.
+gcloud secrets add-iam-policy-binding GUEST_PASSWORD --quiet >/dev/null \
+  --member "serviceAccount:$WEB" --role roles/secretmanager.secretAccessor
+gcloud iam service-accounts add-iam-policy-binding "$WEB" --quiet >/dev/null \
+  --member "serviceAccount:$DEPLOYER" --role roles/iam.serviceAccountUser  # deploy *as* the web app
 
 echo "== Workload Identity Federation: GitHub Actions logs in with no key file"
 quietly gcloud iam workload-identity-pools describe github --location global ||
@@ -109,5 +119,8 @@ Done. Next (docs/ARCHITECTURE.md, "Deploy"):
   gh variable set GCP_REGION --body $REGION
   gh variable set GCP_WIF_PROVIDER --body $pool/providers/github
   gh variable set GCP_DEPLOYER --body $DEPLOYER
-Then merge to main: the deploy workflow builds the image and deploys parakh-api and parakh-ingest.
+Add the web app's guest user to the hosted database ("Deploy", step 6), with every company and
+a daily budget: its password is the GUEST_PASSWORD secret (gcloud secrets versions access latest
+--secret GUEST_PASSWORD). Then merge to main: the deploy workflow builds the images and deploys
+parakh-api, parakh-ingest and parakh-web.
 EOF

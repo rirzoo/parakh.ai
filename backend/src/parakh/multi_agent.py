@@ -139,6 +139,7 @@ def gather(ctx: Context, node_input: list[dict]) -> str:
         rows += [r for r in result["rows"] if r not in rows]
     rows.sort(key=lambda r: r["kind"] == "figure")
     ctx.state["sources"] = {str(i): r for i, r in enumerate(rows, 1)}
+    ctx.state["drafts"] = 0  # per question: `adk web` keeps one session for a whole chat
     if not rows:
         ctx.route = "refuse"
         return ""

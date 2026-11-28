@@ -36,6 +36,8 @@ The model runs on an Intel iGPU by default. On a machine without one, set `EMBED
 
 `parakh ask --engine agent` answers with a Google ADK agent instead. The agent chooses its own passage searches and XBRL figures. It makes about 2 Gemini requests per question, at most 5. To watch it work step by step, run `uv run adk web adk_agents` and open http://localhost:8000. Every message sent there is a real Gemini request.
 
+`parakh ask --engine multi` splits the work across two Gemini requests, with code in between. A planner turns the question into lookups. The lookups run in parallel, and an answerer writes the reply from what they found. Code then checks the reply against the sources and sends it back once if a quote, number, company or year doesn't match. Each answer takes 2 requests, 3 when the reply is sent back, or 1 when there is nothing to look up. `adk web` lists it as `multi`.
+
 ## Commands
 
 ```
@@ -45,6 +47,7 @@ uv run parakh inbox --symbol INFY   # sort one company's downloads from data/inb
 uv run parakh ingest     # load data/manifest.csv into Postgres and embed the passages (re-runs resume)
 uv run parakh ask "What was TCS's revenue in FY26?"   # a cited answer from the filings
 uv run parakh ask --engine agent "What was TCS's revenue in FY26?"   # the same, answered by the ADK agent
+uv run parakh ask --engine multi "What was TCS's revenue in FY26?"   # the same, answered by the planner/answerer workflow
 uv run adk web adk_agents   # ADK's dev UI: chat with the agent and inspect each step
 uv run parakh eval --subset smoke   # score answers on the eval set (docs/EVALS.md)
 uv run pytest            # tests

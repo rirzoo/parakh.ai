@@ -70,7 +70,9 @@ def ask(
     question: str,
     mode: str = typer.Option("hybrid", help="Passage search: hybrid or vector (rag only)."),
     engine: str = typer.Option(
-        "rag", help="rag: one Gemini call over fixed retrieval. agent: an ADK agent with tools."
+        "rag",
+        help="rag: one Gemini call over fixed retrieval. agent: an ADK agent with tools. "
+        "multi: planner, parallel retrievers and answerer (ADK workflow).",
     ),
 ) -> None:
     """Answer a question from the filings, citing a source for every claim."""
@@ -87,10 +89,10 @@ def ask(
     if not settings.gemini_api_key:
         typer.echo("set GEMINI_API_KEY in .env (a key from Google AI Studio)")
         raise typer.Exit(1)
-    if engine == "agent":
-        from parakh.agent import ask as agent_ask
+    if engine in ("agent", "multi"):
+        from parakh import agent, multi_agent
 
-        a = agent_ask(question, settings.answer_model)
+        a = (agent if engine == "agent" else multi_agent).ask(question, settings.answer_model)
     else:
         # Questions are embedded one at a time, which gains nothing from the iGPU, and the GPU
         # plugin sometimes fails mid-run (CL_OUT_OF_RESOURCES). CPU vectors match (cosine 0.9999).
@@ -134,7 +136,9 @@ def ask(
 def eval_(
     subset: str = typer.Option("all", help="all, or a tag such as smoke"),
     mode: str = typer.Option("hybrid", help="Passage search: hybrid or vector."),
-    engine: str = typer.Option("rag", help="rag (one Gemini call) or agent (ADK agent)."),
+    engine: str = typer.Option(
+        "rag", help="rag (one Gemini call), agent (ADK agent) or multi (ADK workflow)."
+    ),
     retrieval_only: bool = typer.Option(
         False, "--retrieval-only", help="Score passage retrieval only; no Gemini calls."
     ),
@@ -151,9 +155,8 @@ def eval_(
     from google.genai.errors import APIError
     from sqlalchemy.orm import Session
 
-    from parakh import evals
+    from parakh import agent, evals, multi_agent
     from parakh.agent import NoAnswer
-    from parakh.agent import ask as agent_ask
     from parakh.answer import ask as answer
     from parakh.answer import make_client
     from parakh.config import get_settings
@@ -199,8 +202,9 @@ def eval_(
                 attempt, a = 0, None
                 while attempt < 3:
                     try:
-                        if engine == "agent":
-                            a = agent_ask(q, settings.answer_model)
+                        if engine in ("agent", "multi"):
+                            run = (agent if engine == "agent" else multi_agent).ask
+                            a = run(q, settings.answer_model)
                         else:
                             a = answer(
                                 session, embedder, client, q, model=settings.answer_model, mode=mode
@@ -245,6 +249,8 @@ def eval_(
                             "sources": [s.id for s in a.sources],
                             "bad_ids": a.bad_ids,
                             "uncited": a.uncited,
+                            "quotes": {s.id: s.quote for s in a.sources if s.quote},
+                            "calls": a.calls,
                             "tokens": a.prompt_tokens + a.output_tokens,
                             "seconds": round(a.seconds, 1),
                             "model": a.model_version,

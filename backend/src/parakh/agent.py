@@ -16,6 +16,7 @@ from contextlib import contextmanager
 from dataclasses import asdict
 from decimal import Decimal
 from functools import cache
+from threading import Lock
 from typing import Literal
 
 from google.adk.agents import LlmAgent, RunConfig
@@ -70,6 +71,56 @@ def _register(tool_context: ToolContext, row: dict) -> int:
     return i
 
 
+# The lookups behind the tools, returning JSON-safe rows: session state and workflow node outputs
+# are stored as JSON. The multi-agent workflow (multi_agent.py) calls these directly.
+_embed_lock = Lock()
+
+
+def find_passages(query: str, symbols=None, fiscal_years=None) -> list[dict]:
+    """The 10 best passages for the query, as {"kind": "passage", ...Passage fields}."""
+    # ponytail: one embedding at a time; the OpenVINO infer requests aren't shared across
+    # threads safely, and a question embeds in milliseconds.
+    with _embed_lock:
+        vector = embed_question(_embedder(), query)
+    with _session() as session:
+        found = search_passages(
+            session, vector, query, symbols=symbols or None, years=fiscal_years or None, k=10
+        )
+    return [{"kind": "passage", **asdict(p)} for p in found]
+
+
+def find_figures(
+    symbols: list[str], fiscal_years: list[int], concepts: list[str], statement: str, period: str
+) -> tuple[list[dict], list[str]]:
+    """Every figure found, as {"kind": "figure", ...Figure fields}, and the ones not reported.
+
+    No symbols means every company, and no fiscal years every year loaded, as the tools and the
+    planner's tasks tell the model.
+    """
+    symbols, fiscal_years = symbols or list(COMPANIES), fiscal_years or loaded_years()
+    rows, missing = [], []
+    with _session() as session:
+        for symbol in symbols:
+            for year in fiscal_years:
+                for concept in concepts:
+                    f = get_figure(session, symbol, year, statement, concept, period)
+                    if f is None:
+                        missing.append(f"{symbol} FY{year} {statement} {concept} ({period})")
+                        continue
+                    f.label = LABELS.get(concept, concept)
+                    rows.append({"kind": "figure", **asdict(f), "value": str(f.value)})
+    return rows, missing
+
+
+def passage_of(row: dict) -> Passage:
+    return Passage(**{k: v for k, v in row.items() if k != "kind"})
+
+
+def figure_of(row: dict) -> Figure:
+    fields = {k: v for k, v in row.items() if k != "kind"}
+    return Figure(**fields | {"value": Decimal(fields["value"])})
+
+
 def search_filings(
     query: str,
     tool_context: ToolContext,
@@ -86,26 +137,17 @@ def search_filings(
     Returns:
         The 10 best passages, each with a source_id to cite.
     """
-    with _session() as session:
-        found = search_passages(
-            session,
-            embed_question(_embedder(), query),
-            query,
-            symbols=symbols or None,
-            years=fiscal_years or None,
-            k=10,
-        )
     return {
         "passages": [
             {
-                "source_id": _register(tool_context, {"kind": "passage", **asdict(p)}),
-                "company": p.symbol,
-                "fiscal_year": p.fiscal_year,
-                "page": p.page,
-                "section": p.section,
-                "text": p.text,
+                "source_id": _register(tool_context, row),
+                "company": row["symbol"],
+                "fiscal_year": row["fiscal_year"],
+                "page": row["page"],
+                "section": row["section"],
+                "text": row["text"],
             }
-            for p in found
+            for row in find_passages(query, symbols, fiscal_years)
         ]
     }
 
@@ -135,41 +177,28 @@ def get_figures(
     """
     if period not in CONTEXTS:
         return {"error": f"period must be one of {list(CONTEXTS)}"}
-    figures, missing = [], []
-    with _session() as session:
-        for symbol in symbols:
-            for year in fiscal_years:
-                for concept in concepts:
-                    f = get_figure(session, symbol, year, statement, concept, period)
-                    if f is None:
-                        missing.append(f"{symbol} FY{year} {statement} {concept} ({period})")
-                        continue
-                    f.label = LABELS.get(concept, concept)
-                    row = {"kind": "figure", **asdict(f), "value": str(f.value)}
-                    figures.append(
-                        {
-                            "source_id": _register(tool_context, row),
-                            "company": symbol,
-                            "fiscal_year": year,
-                            "statement": statement,
-                            "item": f.label,
-                            "period": period,
-                            "value": show_value(f),
-                        }
-                    )
+    rows, missing = find_figures(symbols, fiscal_years, concepts, statement, period)
+    figures = [
+        {
+            "source_id": _register(tool_context, row),
+            "company": row["symbol"],
+            "fiscal_year": row["fiscal_year"],
+            "statement": statement,
+            "item": row["label"],
+            "period": period,
+            "value": show_value(figure_of(row)),
+        }
+        for row in rows
+    ]
     return {"figures": figures, "not_reported": missing}
 
 
 def source_rows(state: dict) -> dict[int, Passage | Figure]:
     """The rows behind the source ids in a session's state."""
-    out = {}
-    for i, row in state.get("sources", {}).items():
-        fields = {k: v for k, v in row.items() if k != "kind"}
-        if row["kind"] == "passage":
-            out[int(i)] = Passage(**fields)
-        else:
-            out[int(i)] = Figure(**fields | {"value": Decimal(fields["value"])})
-    return out
+    return {
+        int(i): passage_of(row) if row["kind"] == "passage" else figure_of(row)
+        for i, row in state.get("sources", {}).items()
+    }
 
 
 class Claim(BaseModel):
@@ -237,16 +266,21 @@ def gemini(model: str) -> Gemini:
     return Gemini(model=model, retry_options=RETRY, client_kwargs={"api_key": key})
 
 
+def menu(years: list[int]) -> dict[str, str]:
+    """What an instruction lists: the companies, fiscal years and figure concepts loaded."""
+    return {
+        "companies": ", ".join(f"{s} ({name})" for s, (name, _) in COMPANIES.items()),
+        "years": ", ".join(map(str, years)),
+        "concepts": "\n".join(f"- {c} ({p}): {label}" for c, p, label in HEADLINE),
+    }
+
+
 def build_agent(model: str | BaseLlm, years: list[int]) -> LlmAgent:
-    concepts = "\n".join(f"- {c} ({p}): {label}" for c, p, label in HEADLINE)
-    companies = ", ".join(f"{s} ({name})" for s, (name, _) in COMPANIES.items())
     return LlmAgent(
         name="parakh",
         model=model,
         description="Answers questions from Indian company filings, with a source per claim.",
-        instruction=INSTRUCTION.format(
-            companies=companies, years=", ".join(map(str, years)), concepts=concepts
-        ),
+        instruction=INSTRUCTION.format(**menu(years)),
         tools=[search_filings, get_figures],
         output_schema=AgentReply,
         output_key="reply",  # the final AgentReply lands in session state under this key
@@ -290,8 +324,12 @@ def ask(question: str, model: str | BaseLlm) -> Answer:
         raise NoAnswer(f"no answer within {MAX_CALLS} model calls") from e
     if "reply" not in state:
         raise NoAnswer("the agent ended without filling AgentReply")
-    reply = AgentReply.model_validate(state["reply"])
+    return to_answer(question, state, events, llm, start)
 
+
+def to_answer(question: str, state: dict, events: list, llm: BaseLlm, start: float) -> Answer:
+    """Map the reply in a finished session's state back to its source rows."""
+    reply = AgentReply.model_validate(state["reply"])
     rows = source_rows(state)
     sources = {
         i: Source(i, "passage", passage=r)
@@ -326,5 +364,6 @@ def ask(question: str, model: str | BaseLlm) -> Answer:
         output_tokens=sum(
             (u.candidates_token_count or 0) + (u.thoughts_token_count or 0) for u in usage
         ),
+        calls=len(usage),
         seconds=time.monotonic() - start,
     )

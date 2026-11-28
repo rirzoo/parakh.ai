@@ -82,6 +82,7 @@ class Answer:
     retrieved: list[int] = field(default_factory=list)  # chunk ids in rank order
     bad_ids: list[int] = field(default_factory=list)  # cited ids that were never given
     uncited: int = 0  # claims that name no source (agent answers only)
+    calls: int = 1  # model calls made
     model_version: str = ""
     prompt_tokens: int = 0
     output_tokens: int = 0

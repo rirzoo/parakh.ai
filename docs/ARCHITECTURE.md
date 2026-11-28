@@ -20,7 +20,10 @@ Current state of the system. Edited in place as it changes.
 | `backend/src/parakh/question.py` | `parse()`: the companies, fiscal years and statement (standalone/consolidated) a question names, by pattern matching |
 | `backend/src/parakh/figures.py` | `get_figure()`: one reported figure from `xbrl_facts` by company, FY, statement, concept and period; `headline_figures()`: the fixed `HEADLINE` set for some companies and years |
 | `backend/src/parakh/answer.py` | `ask()`: plain RAG, one Gemini call: retrieves passages and headline figures, numbers them as sources, and maps the ids the model cites back to their rows; `SYSTEM` is the model's instructions |
-| `backend/src/parakh/agent.py` | `ask()`: the Phase 4 answerer, one ADK `LlmAgent` that calls `search_filings` and `get_figures` itself; `INSTRUCTION` is its prompt, `AgentReply` its structured answer |
+| `backend/src/parakh/agent.py` | `ask()`: the Phase 4 answerer, one ADK `LlmAgent` that calls `search_filings` and `get_figures` itself; `INSTRUCTION` is its prompt, `AgentReply` its structured answer. Also the pieces the workflow reuses: `find_passages()`, `find_figures()`, `menu()`, `to_answer()` |
+| `backend/src/parakh/multi_agent.py` | `ask()`: the Phase 5 answerer, an ADK `Workflow` graph: `planner` → parallel `retrieve` → `gather` → `answerer` |
+| `backend/adk_agents/multi/agent.py` | `root_agent` (the workflow) for `adk web adk_agents` |
+| `backend/src/parakh/critic.py` | `check()`: the deterministic checks the Phase 5 critic runs on a drafted `AgentReply` |
 | `backend/adk_agents/filings/agent.py` | `root_agent` for `adk web adk_agents` (ADK's dev UI) |
 | `backend/src/parakh/evals.py` | Scoring for `parakh eval`: `load()` reads an eval set, `correct()` and `citation_checks()` check an answer in code, `summary()` makes the `docs/EVALS.md` row |
 | `backend/evals/` | Eval sets: `v0.jsonl`, one question per line with its kind, gold answer and subsets |
@@ -118,7 +121,34 @@ Current state of the system. Edited in place as it changes.
 
 **Untrusted text:** passages now reach a model that can call tools. The tools only read, the instruction says tool results are data, and the cap limits how many calls a planted instruction could trigger.
 
-## Evals
+## Answering (multi-agent workflow)
+`parakh ask --engine multi "<question>"` calls `multi_agent.ask()`. The work is split between two model calls with a narrow job each, and code in between, wired as an ADK `Workflow` (ADK 2's graph runner; its older `ParallelAgent`, `SequentialAgent` and `LoopAgent` are deprecated in its favour):
+```
+START → planner → split → retrieve (one worker per task) → gather → answerer → critic
+                    └──────────────→ refuse ←─────────────────┘          ↑ "retry" ┘
+```
+Each node's return value is the next node's input; a node picks among routed edges by setting `ctx.route`, and a node that sets none, with only routed edges out, ends the run.
+1. **planner** (`LlmAgent`, no tools, `output_schema=Plan`): turns the question into `tasks` (kind `figures` with symbols, years and concepts, or kind `passages` with a search query; no symbols means every company and no years every loaded year, for both kinds: `agent.find_figures` reads them so too) and `not_found` (companies or years not loaded, forecasts, advice). Its instruction carries the same menu as the Phase 4 agent (`agent.menu()`).
+2. **split** (code): routes to `retrieve` with the task list, or to `refuse` when there are no tasks.
+3. **retrieve** (code, `@node(parallel_worker=True)`): ADK runs one worker per task at the same time and joins their outputs into a list. Each worker runs `find_passages()` or `find_figures()` (the lookups behind Phase 4's tools) in a thread, since they block on the database and the embedder; the embedder itself takes one query at a time behind a lock.
+4. **gather** (code): drops duplicate rows, numbers them passages first, saves them in state under `sources` (Phase 4's shape, so `source_rows()` and `to_answer()` work unchanged), and writes the answerer's message: the question, the numbered sources (`answer.context()`, as in plain RAG) and the figures not reported. No rows: route to `refuse`.
+5. **answerer** (`LlmAgent`, no tools, `output_schema=AgentReply`): answers from that message only. An `LlmAgent` node takes its input as the user message, so the filing text never enters an instruction.
+6. **critic** (code): runs `critic.check()` (below) on the draft against the rows in state. No problems, or `MAX_DRAFTS` (2) drafts made for this question (`gather` resets the count, since `adk web` keeps one session for a whole chat): the run ends. Otherwise it routes back to the answerer with a new message: the same sources, the previous draft as JSON, and the problems, one per line. This loop is a routed edge in the graph, where ADK 1 had `LoopAgent`.
+7. **refuse** (code): writes an `AgentReply` with only `not_found`, so a question with nothing to look up costs one model call.
+
+`ask()` then puts the planner's `not_found` before the reply's (a refusal's whole-question placeholder is dropped for it) and maps it to an `Answer` with `agent.to_answer()`. `Answer.calls` counts the model calls: 2 for an answer, 3 when the critic sent the draft back, 1 for a refusal. Model calls never run in parallel, because the free tier also limits requests per minute; only the local lookups do.
+
+**Cost:** neither model call resends tool results, so a figure question takes about 1.3k tokens (Phase 4 agent: 6.5k on average).
+
+**`adk web`:** the workflow is listed as `multi` next to `filings`.
+
+## Critic checks
+`critic.check(reply, rows)`, the workflow's critic node, reads a drafted `AgentReply` and the rows behind its source ids, and returns what is wrong, one plain sentence per problem. No model is involved:
+- every cited id was handed out, and every claim cites at least one source;
+- every cited passage has a quote, and the quote is in the passage (`evals.norm`: spacing, case and quote marks ignored);
+- every cited figure's value is stated in the claims citing it, within 0.5% of its magnitude (prose states a loss or an outflow in words, "a loss of Rs 335 crore", and no minus sign is read, so the sign itself isn't checked). Rupee amounts are read with their scale (`evals.rupee_amounts`), so "lakh crore" for a crore figure fails: the unit check;
+- a claim that cites figures and names a company or fiscal year (`question.parse`) names at least one that its figures are for. Passages are exempt, since an annual report discusses other years and subsidiaries.
+
 `parakh eval` runs every question in `backend/evals/v0.jsonl` through `answer.ask()`, or `agent.ask()` with `--engine agent`, and scores the answers in code (`evals.py`), with no model judging a model. What each kind and column means is in `docs/EVALS.md`.
 - **Gold answers** are stored in the eval file, not looked up at run time, so a parser bug that changed `xbrl_facts` would show up as a failure instead of moving the target.
 - **Numbers in prose:** `rupee_amounts()` reads every number in the answer, scaling `crore` by 10^7 and `lakh crore` by 10^12, so "Rs 2,67,021 crore" and "Rs 2.67 lakh crore" both compare with the rupee value in `xbrl_facts`. A match is within 0.5%.

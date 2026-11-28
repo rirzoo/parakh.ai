@@ -47,6 +47,8 @@ uv run parakh eval --subset smoke --engine agent --wait-for-quota   # the ADK ag
 | 2026-11-24 | `d009fef` | all | rag | hybrid | 30 | - | - | - | - | - | 88% (7/8) | - | - | - | - |
 | 2026-11-24 | `e739b56` | smoke | agent | hybrid | 9 | 100% (5/5) | 50% (1/2) | 90% (9/10) | 100% (2/2) | 0% (0/7) | 100% (2/2) | 18.0 | 266.3 | 6576 | gemini-3.5-flash-lite |
 | 2026-11-24 | `e739b56` | smoke | rag | hybrid | 9 | 100% (5/5) | 50% (1/2) | 100% (13/13) | 100% (2/2) | 0% (0/7) | 100% (2/2) | 9.0 | 42.0 | 8881 | gemini-3.5-flash-lite |
+| 2026-11-24 | `e38a2cc` | smoke | multi | hybrid | 9 | 100% (5/5) | 50% (1/2) | 100% (9/9) | 100% (2/2) | 0% (0/7) | 100% (2/2) | 15.2 | 58.3 | 2199 | gemini-3.5-flash-lite |
+| 2026-11-28 | `74e8fb7` | smoke | multi | hybrid | 9 | 100% (5/5) | 50% (1/2) | 100% (8/8) | 100% (2/2) | 0% (0/7) | 100% (2/2) | 2.6 | 18.0 | 2800 | gemini-3.5-flash-lite |
 
 ### Notes on the runs
 - **2026-11-24, Phase 3 baseline (plain RAG, one Gemini call).**
@@ -61,4 +63,13 @@ uv run parakh eval --subset smoke --engine agent --wait-for-quota   # the ADK ag
   - **Tokens:** the agent used fewer, 6,576 a question against 8,881. It fetches only the figures it asks for, about 4,500 tokens for a figure question, where RAG sends all 33 headline figures. Passage questions cost it more (8,500 to 16,300), because the second call resends the passages.
   - **Default:** `parakh ask` and `parakh eval` stay on `--engine rag`. The agent doesn't beat it on any score, and its citations are slightly worse. Phase 5's critic (check each quote and number in code, then retry) targets exactly that gap.
   - **Calls:** no question hit the cap of 5 model calls. The log doesn't count calls per question yet. The whole agent run fit in one day's free quota.
+- **2026-11-24, Phase 5: the multi-agent workflow (`e38a2cc`).** Same day, model and eval set as the Phase 4 rows above; a separate run, not interleaved with them.
+  - **Answers:** the same as both Phase 4 engines: numbers 5/5, passages 1/2, refusals 2/2, no false refusals. psg-02 fails the same way again: right page cited, but the answer lists the Nexperia freeze's effect on Hero itself under not_found.
+  - **Citations:** 9/9, against the agent's 9/10 and RAG's 13/13. Every quote was word for word, and no claim was uncited or cited an invented id.
+  - **Critic:** it sent no draft back. Every first draft passed `critic.check()`, so this run doesn't show the retry loop changing an answer; the score gain over the agent comes from the answerer's single, tool-free call over a numbered source list. The loop is covered by `tests/test_multi_agent.py`.
+  - **Calls:** 1.8 model calls per question (the log now records them): 2 for each of the 7 answerable questions, 1 for each refusal, since the planner put Reliance and the share-price forecast under not_found and no lookup ran.
+  - **Tokens:** 2,199 a question, against 6,576 (agent) and 8,881 (RAG). A figure question takes about 1,300 tokens: the planner names only the figures needed and neither call resends tool results. A passage question takes about 5,700 (10 passages).
+  - **Speed:** p50 15.2 s against the agent's 18.0 s and RAG's 9.0 s: two calls in sequence. p95 58.3 s is fig-02 waiting out a per-minute 429.
+  - **Default:** stays `--engine rag`. Multi ties RAG on every score and uses a quarter of the tokens, but takes longer per question. The Phase 4 caveat holds: all three engines ran on the weakest free model.
 
+- **2026-11-28, Phase 5 after review fixes (`74e8fb7`).** The critic reads a figure by its magnitude, `find_figures` reads no companies or years as all, the answerer's `not_found` is kept beside the planner's, and the draft count resets per question. Scores are unchanged: numbers 5/5, passages 1/2 (psg-02 fails as before), citations 8/8, refusals 2/2. The critic sent a draft back for the first time in an eval: der-01 and psg-02 took 3 model calls each (2.0 calls a question in all), which is most of the rise to 2,800 tokens a question (psg-02 alone 10,523). der-01 passed after its retry; psg-02 still fails as above. p50 2.6 s against 15.2 s is the day's Gemini latency.

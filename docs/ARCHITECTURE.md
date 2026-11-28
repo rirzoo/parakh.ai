@@ -151,7 +151,7 @@ Each node's return value is the next node's input; a node picks among routed edg
 
 `parakh eval` runs every question in `backend/evals/v0.jsonl` through `answer.ask()`, or `agent.ask()` with `--engine agent`, and scores the answers in code (`evals.py`), with no model judging a model. What each kind and column means is in `docs/EVALS.md`.
 - **Gold answers** are stored in the eval file, not looked up at run time, so a parser bug that changed `xbrl_facts` would show up as a failure instead of moving the target.
-- **Numbers in prose:** `rupee_amounts()` reads every number in the answer, scaling `crore` by 10^7 and `lakh crore` by 10^12, so "Rs 2,67,021 crore" and "Rs 2.67 lakh crore" both compare with the rupee value in `xbrl_facts`. A match is within 0.5%.
+- **Numbers in prose:** `rupee_amounts()` reads every number in the answer, scaling `crore` by 10^7 and `lakh crore` by 10^12, so "Rs 2,67,021 crore" and "Rs 2.67 lakh crore" both compare with the rupee value in `xbrl_facts`. A match is within 0.5% of the magnitude: prose states a loss or an outflow in words, so a negative figure matches "a loss of Rs 335 crore".
 - **Retrieval hit@10** is scored from the chunk ids `ask()` retrieved, or with `--retrieval-only` from the same parse-and-search steps without the Gemini call.
 - Every answer of a full run goes to `data/evals/` as JSON lines.
 - **Gemini errors:** if a question still fails after the client's own retries (Gemini returning 503 "high demand" for minutes is common on the free tier), the run waits 2 minutes and tries it again, twice. After that it is recorded as an error and scored as a wrong answer, so one bad spell doesn't lose a 30-question run.

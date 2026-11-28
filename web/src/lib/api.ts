@@ -1,4 +1,5 @@
 import "server-only";
+import { connection } from "next/server";
 
 // The web server calls the parakh API (backend/src/parakh/api.py) as one guest user, so visitors never sign in.
 // The browser only sees this app's own /api/* routes; the token and the API's address stay on the server.
@@ -25,6 +26,7 @@ async function login(): Promise<string> {
 
 /** `fetch` against the API as the guest. Logs in when needed, and once more if the token is refused. */
 export async function api(path: string, init: RequestInit = {}): Promise<Response> {
+  await connection(); // live data: never part of a prerendered page (and the token clock reads Date.now())
   if (!apiConfigured) throw new Error("set API_URL, GUEST_EMAIL and GUEST_PASSWORD");
   const call = async (bearer: string) =>
     fetch(new URL(path, API_URL), {

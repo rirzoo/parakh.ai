@@ -109,6 +109,17 @@ def test_a_plan_with_no_tasks_refuses_in_one_call(monkeypatch):
     assert a.calls == 1 and a.not_found == ["Reliance FY25 profit"] and not a.sources
 
 
+def test_the_answerers_not_found_is_kept_beside_the_planners(monkeypatch):
+    stub_lookups(monkeypatch)
+    plan = {"tasks": [task("passages", query="attrition")], "not_found": ["TCS share price"]}
+    nothing = {"claims": [], "citations": [], "figures": [], "not_found": ["TCS FY26 attrition"]}
+    llm = ScriptedLlm(model="fake", turns=[plan, nothing])
+
+    a = multi.ask("TCS's FY26 attrition, and its share price next year?", llm)
+
+    assert a.not_found == ["TCS share price", "TCS FY26 attrition"]
+
+
 PLAN = {"tasks": [task("passages", query="attrition"), task("figures", concepts=["Rev"])]}
 BAD = REPLY | {"citations": [{"source_id": 1, "quote": "Attrition fell to 13.7%"}]}
 

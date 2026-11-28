@@ -136,7 +136,7 @@ Each node's return value is the next node's input; a node picks among routed edg
 6. **critic** (code): runs `critic.check()` (below) on the draft against the rows in state. No problems, or `MAX_DRAFTS` (2) drafts made: the run ends. Otherwise it routes back to the answerer with a new message: the same sources, the previous draft as JSON, and the problems, one per line. This loop is a routed edge in the graph, where ADK 1 had `LoopAgent`.
 7. **refuse** (code): writes an `AgentReply` with only `not_found`, so a question with nothing to look up costs one model call.
 
-`ask()` then adds the planner's `not_found` to the reply's and maps it to an `Answer` with `agent.to_answer()`. `Answer.calls` counts the model calls: 2 for an answer, 3 when the critic sent the draft back, 1 for a refusal. Model calls never run in parallel, because the free tier also limits requests per minute; only the local lookups do.
+`ask()` then puts the planner's `not_found` before the reply's (a refusal's whole-question placeholder is dropped for it) and maps it to an `Answer` with `agent.to_answer()`. `Answer.calls` counts the model calls: 2 for an answer, 3 when the critic sent the draft back, 1 for a refusal. Model calls never run in parallel, because the free tier also limits requests per minute; only the local lookups do.
 
 **Cost:** neither model call resends tool results, so a figure question takes about 1.3k tokens (Phase 4 agent: 6.5k on average).
 

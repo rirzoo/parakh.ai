@@ -243,8 +243,7 @@ def ask(question: str, model: str | BaseLlm) -> Answer:
     # What the planner already ruled out is part of the answer's not_found.
     planned = state.get("plan", {}).get("not_found", [])
     reply = state["reply"]
-    if planned and reply["claims"]:
-        reply["not_found"] = list(dict.fromkeys(planned + reply["not_found"]))
-    elif planned:
-        reply["not_found"] = planned  # a refusal: the planner's reasons say more than the question
+    if planned:  # `refuse` lists the whole question; the planner's reasons say more than that
+        own = [n for n in reply["not_found"] if n != question]
+        reply["not_found"] = list(dict.fromkeys(planned + own))
     return to_answer(question, state, events, llm, start)

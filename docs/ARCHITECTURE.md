@@ -23,6 +23,7 @@ Current state of the system. Edited in place as it changes.
 | `backend/src/parakh/agent.py` | `ask()`: the Phase 4 answerer, one ADK `LlmAgent` that calls `search_filings` and `get_figures` itself; `INSTRUCTION` is its prompt, `AgentReply` its structured answer. Also the pieces the workflow reuses: `find_passages()`, `find_figures()`, `menu()`, `to_answer()` |
 | `backend/src/parakh/multi_agent.py` | `ask()`: the Phase 5 answerer, an ADK `Workflow` graph: `planner` → parallel `retrieve` → `gather` → `answerer` |
 | `backend/adk_agents/multi/agent.py` | `root_agent` (the workflow) for `adk web adk_agents` |
+| `backend/src/parakh/tracing.py` | Traces: `PostgresSpanExporter` writes OpenTelemetry spans to the `spans` table, `setup()` turns it on for the process, `cost()` prices a request from its tokens (`PRICES`), `traced()` opens each question's root span, `recent()`/`tree()`/`stats()` read traces back for `parakh trace` and `parakh stats` |
 | `backend/src/parakh/critic.py` | `check()`: the deterministic checks the Phase 5 critic runs on a drafted `AgentReply` |
 | `backend/adk_agents/filings/agent.py` | `root_agent` for `adk web adk_agents` (ADK's dev UI) |
 | `backend/src/parakh/evals.py` | Scoring for `parakh eval`: `load()` reads an eval set, `correct()` and `citation_checks()` check an answer in code, `summary()` makes the `docs/EVALS.md` row |
@@ -156,6 +157,41 @@ Each node's return value is the next node's input; a node picks among routed edg
 - Every answer of a full run goes to `data/evals/` as JSON lines.
 - **Gemini errors:** if a question still fails after the client's own retries (Gemini returning 503 "high demand" for minutes is common on the free tier), the run waits 2 minutes and tries it again, twice. After that it is recorded as an error and scored as a wrong answer, so one bad spell doesn't lose a 30-question run.
 
+## Tracing
+Every step of answering a question is an OpenTelemetry span: a named, timed piece of work with a parent, so one question's steps form a tree that shares a `trace_id`.
+- **Where spans come from:** ADK opens one for each step it runs: `invoke_workflow`, `invoke_agent <name>`, `invoke_node <name>`, `execute_tool <name>`, and `generate_content <model>` for each model call, with `gen_ai.usage.input_tokens`/`output_tokens`, `gen_ai.request.model` and the request and response (ADK's content capture, on by default). They go to whatever tracer provider the process has registered; with none, nowhere.
+- **Where they go:** `tracing.setup()` registers a `TracerProvider` whose `BatchSpanProcessor` hands finished spans, a batch at a time on a background thread, to `PostgresSpanExporter`, which inserts them into `spans` (`tracing.rows()` does the mapping: ids as hex, times as `timestamptz`, attributes as JSON). The provider flushes what is left when the process exits. A failed insert is logged and dropped: a lost trace never costs an answer.
+- **One trace per question:** `tracing.traced(engine)` wraps each answerer's `ask()` (`answer`, `agent`, `multi_agent`) in a root span `ask`. Every span opened while it runs, ADK's included, becomes its descendant, even across `asyncio.run` and `asyncio.to_thread`, because the current span lives in a context variable and both copy those. The root records `parakh.engine` and `parakh.question`, then, once answered, `parakh.model`, `parakh.prompt_tokens`, `parakh.output_tokens`, `parakh.calls`, `parakh.sources`, `parakh.refused` (nothing cited) and `parakh.cost_usd`; `Answer.trace_id` is its trace id. An exception marks it `ERROR`.
+- **Plain RAG's steps:** it calls `google.genai` directly, so ADK opens no spans for it; `answer.ask()` opens `retrieve` (with `parakh.chunk_ids`) and `generate_content <model>`, with the same `gen_ai.*` keys ADK uses plus `parakh.reply`, so one query reads tokens from every engine.
+
+```
+ask (parakh.engine=multi)                     ask (parakh.engine=rag)
+└─ invoke_workflow parakh_multi               ├─ retrieve
+   ├─ invoke_agent planner                    └─ generate_content gemini-3.5-flash-lite
+   │  └─ generate_content gemini-3.5-flash-lite
+   ├─ invoke_node split
+   ├─ invoke_node retrieve (one per task)
+   ├─ invoke_node gather
+   ├─ invoke_agent answerer
+   │  └─ generate_content gemini-3.5-flash-lite
+   └─ invoke_node critic
+```
+`parakh ask` and `parakh eval` call `tracing.setup()`; tests and other commands don't, so their spans go nowhere.
+- **Reading traces:** `parakh trace` lists recent root spans (`tracing.recent()`), `parakh trace <id>` prints one trace as a tree (`tracing.tree()`: spans grouped by `parent_id`, walked depth first, in start order; a unique id prefix is enough), and `parakh stats` summarises the latest root spans per engine (`tracing.stats()`): p50/p95 of the root's duration, calls and tokens per question from its attributes, output tokens per second of time inside `generate_content` spans (`tracing.model_ms()`), and mean cost. A question counts once however often it was retried (an eval retries after an outage or a quota wait, and each attempt is a root span); errors are the questions no attempt answered, and failed attempts are left out of the rest. p95 is the nearest rank (`ceil(0.95 n)`-th fastest). The same answers in SQL:
+  ```sql
+  -- one answer, step by step
+  SELECT name, duration_ms, attributes->>'gen_ai.usage.input_tokens' AS tokens_in
+  FROM spans WHERE trace_id = '<id>' ORDER BY start_time;
+  -- the slowest kinds of step over the last day
+  SELECT split_part(name, ' ', 1) AS step, count(*), percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms) AS p95_ms
+  FROM spans WHERE start_time > now() - interval '1 day' GROUP BY 1 ORDER BY 3 DESC;
+  -- list-price cost and latency by engine
+  SELECT attributes->>'parakh.engine' AS engine, count(*), avg((attributes->>'parakh.cost_usd')::float) AS usd_per_q,
+         percentile_cont(0.5) WITHIN GROUP (ORDER BY duration_ms) / 1000 AS p50_s
+  FROM spans WHERE parent_id IS NULL AND name = 'ask' GROUP BY 1;
+  ```
+- **Cost:** `tracing.cost(model, tokens_in, tokens_out)` prices tokens at the paid list price in `PRICES` (gemini-3.5-flash-lite: $0.30 in, $2.50 out per million tokens). The free key costs nothing; this is what the same traffic would cost on a paid one. A model missing from `PRICES` has no cost.
+
 ## Data model
 One Postgres database holds passages, vectors and figures, so a cited passage and a reported number can be checked against each other in SQL.
 
@@ -164,6 +200,7 @@ One Postgres database holds passages, vectors and figures, so a cited passage an
 | `companies` | One row per listed company | `symbol` = NSE symbol, unique |
 | `documents` | One row per downloaded file | `doc_type` ∈ `annual_report`, `xbrl_results` (CHECK). `sha256` unique, so re-ingesting the same file is a no-op. `fiscal_year` = year the FY ends (FY25 = Apr 2024–Mar 2025 → `2025`). |
 | `chunks` | Passages cut from annual-report PDFs | `page` (1-based) is what a citation opens. `embedding vector(768)` with an HNSW index (`vector_cosine_ops`) for semantic search. `tsv` is a generated `tsvector` (`to_tsvector('english', text)`, stored) with a GIN index for full-text search. Deleted with their document (`ON DELETE CASCADE`). |
+| `spans` | One row per step of answering a question (OpenTelemetry span) | `trace_id` (32 hex digits, indexed) groups a question's steps; `parent_id` points at the enclosing step, null for the root. `attributes` is `jsonb`: tokens, model, agent or tool name, question. Written by `tracing.PostgresSpanExporter`, never updated. |
 | `xbrl_facts` | Reported figures parsed from XBRL | `statement` ∈ `standalone`, `consolidated` (CHECK). `value` is `numeric` exactly as filed (rupees for money, never pre-converted to crore/lakh); `unit` says what it is. `period_start` null for point-in-time (balance-sheet) facts. Unique per (`document_id`, `concept`, `context_ref`). |
 
 Migrations: `uv run alembic upgrade head` applies them; `uv run alembic revision --autogenerate -m "<msg>"` drafts a new one from model changes (always review it: autogenerate can't see extensions, and `CREATE EXTENSION vector` is written by hand in the first migration); `uv run alembic check` fails if models and DB disagree.

@@ -50,6 +50,7 @@ from parakh.agent import (
 )
 from parakh.answer import Answer, context
 from parakh.critic import check
+from parakh.tracing import traced
 
 
 class Task(BaseModel):
@@ -232,6 +233,7 @@ async def _run(workflow: Workflow, question: str) -> tuple[dict, list]:
     return session.state, events
 
 
+@traced("multi")
 def ask(question: str, model: str | BaseLlm) -> Answer:
     start = time.monotonic()
     llm = gemini(model) if isinstance(model, str) else model

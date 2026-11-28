@@ -78,6 +78,7 @@ def ask(
     """Answer a question from the filings, citing a source for every claim."""
     from sqlalchemy.orm import Session
 
+    from parakh import tracing
     from parakh.answer import ask as answer
     from parakh.answer import make_client, show_value
     from parakh.config import get_settings
@@ -89,6 +90,7 @@ def ask(
     if not settings.gemini_api_key:
         typer.echo("set GEMINI_API_KEY in .env (a key from Google AI Studio)")
         raise typer.Exit(1)
+    tracing.setup()
     if engine in ("agent", "multi"):
         from parakh import agent, multi_agent
 
@@ -127,8 +129,11 @@ def ask(
                 f"  [{s.id}] {f.symbol} FY{f.fiscal_year % 100} {f.statement} XBRL "
                 f"{f.concept}  {f.source_url}"
             )
+    price = tracing.cost(a.model_version, a.prompt_tokens, a.output_tokens)
     typer.echo(
         f"\n{a.model_version}, {a.prompt_tokens} + {a.output_tokens} tokens, {a.seconds:.1f} s"
+        + (f", ${price:.4f}" if price is not None else "")
+        + f", trace {a.trace_id}"
     )
 
 
@@ -155,7 +160,7 @@ def eval_(
     from google.genai.errors import APIError
     from sqlalchemy.orm import Session
 
-    from parakh import agent, evals, multi_agent
+    from parakh import agent, evals, multi_agent, tracing
     from parakh.agent import NoAnswer
     from parakh.answer import ask as answer
     from parakh.answer import make_client
@@ -170,6 +175,7 @@ def eval_(
         typer.echo("set GEMINI_API_KEY in .env, or pass --retrieval-only")
         raise typer.Exit(1)
     cases = evals.load(subset=subset)
+    tracing.setup()
     # Questions are embedded one at a time, which gains nothing from the iGPU, and the GPU
     # plugin sometimes fails mid-run (CL_OUT_OF_RESOURCES). CPU vectors match (cosine 0.9999).
     embedder = Embedder(settings.embedding_model_dir, "CPU")
@@ -254,6 +260,7 @@ def eval_(
                             "tokens": a.prompt_tokens + a.output_tokens,
                             "seconds": round(a.seconds, 1),
                             "model": a.model_version,
+                            "trace_id": a.trace_id,
                         }
                     )
                     + "\n"
@@ -287,6 +294,84 @@ def eval_(
     )
     if not retrieval_only:
         typer.echo(f"\nper-question log: {log}")
+
+
+@app.command(name="trace")
+def trace_(
+    trace_id: str = typer.Argument("", help="A trace id (or its start) from `parakh ask`."),
+    n: int = typer.Option(10, "-n", help="How many recent questions to list."),
+) -> None:
+    """List recent questions, or show every step of one answer with its time, tokens and cost."""
+    from sqlalchemy.orm import Session
+
+    from parakh import tracing
+    from parakh.db import get_engine
+
+    with Session(get_engine()) as session:
+        if not trace_id:
+            for s in tracing.recent(session, n):
+                a = s.attributes
+                tokens = a.get("parakh.prompt_tokens", 0) + a.get("parakh.output_tokens", 0)
+                price = f"${a['parakh.cost_usd']:.4f}" if "parakh.cost_usd" in a else "-"
+                typer.echo(
+                    f"{s.start_time.astimezone():%Y-%m-%d %H:%M}  {a['parakh.engine']:<5} "
+                    f"{s.duration_ms / 1000:5.1f} s {tokens:6} tok {price:>8}  {s.trace_id}  "
+                    + ("ERROR " if s.status == "ERROR" else "")
+                    + a["parakh.question"]
+                )
+            return
+        steps = tracing.tree(session, trace_id)
+        if not steps:
+            typer.echo(f"no trace starting with {trace_id}")
+            raise typer.Exit(1)
+        if len({s.trace_id for _, s in steps}) > 1:
+            typer.echo(f"{trace_id} starts more than one trace id: give more of it")
+            raise typer.Exit(1)
+        typer.echo(f"trace {steps[0][1].trace_id}: {steps[0][1].attributes.get('parakh.question')}")
+        for depth, s in steps:
+            a, notes = s.attributes, []
+            if "gen_ai.usage.input_tokens" in a:
+                # A blocked or cut-short reply has a prompt count but may have no output count.
+                tin = int(a["gen_ai.usage.input_tokens"])
+                tout = int(a.get("gen_ai.usage.output_tokens", 0))
+                price = tracing.cost(a.get("gen_ai.request.model", ""), tin, tout)
+                notes.append(
+                    f"{tin} + {tout} tokens" + (f", ${price:.4f}" if price is not None else "")
+                )
+            if s.status == "ERROR":
+                notes.append("ERROR")
+            typer.echo(
+                f"{'  ' * depth}{s.name}  {s.duration_ms:.0f} ms"
+                + (f"  ({'; '.join(notes)})" if notes else "")
+            )
+
+
+@app.command()
+def stats(
+    engine: str = typer.Option("", help="Only this engine: rag, agent or multi."),
+    last: int = typer.Option(100, help="How many of each engine's latest questions to count."),
+) -> None:
+    """Latency (p50/p95), tokens/s and cost per request, from the stored traces."""
+    from sqlalchemy.orm import Session
+
+    from parakh import tracing
+    from parakh.db import get_engine
+
+    rows = {}
+    with Session(get_engine()) as session:
+        for e in [engine] if engine else ["rag", "agent", "multi"]:
+            asks = tracing.recent(session, last, e)
+            if asks:
+                answered = [s.trace_id for s in asks if s.status != "ERROR"]
+                rows[e] = tracing.stats(asks, tracing.model_ms(session, answered))
+    if not rows:
+        typer.echo("no traces yet: `parakh ask` and `parakh eval` record them")
+        raise typer.Exit(1)
+    cols = list(max(rows.values(), key=len))
+    typer.echo("| engine | " + " | ".join(cols) + " |")
+    typer.echo("|---" * (len(cols) + 1) + "|")
+    for e, row in rows.items():
+        typer.echo(f"| {e} | " + " | ".join(row.get(c, "-") for c in cols) + " |")
 
 
 @app.callback()

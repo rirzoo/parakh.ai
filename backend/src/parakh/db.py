@@ -20,7 +20,7 @@ from sqlalchemy import (
     create_engine,
     func,
 )
-from sqlalchemy.dialects.postgresql import TSVECTOR
+from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -102,6 +102,22 @@ class XbrlFact(Base):
     period_end: Mapped[date]
     value: Mapped[Decimal] = mapped_column(Numeric)
     unit: Mapped[str]  # INR, shares, pure, ...
+
+
+class Span(Base):
+    """One step of answering a question, as an OpenTelemetry span (see parakh.tracing)."""
+
+    __tablename__ = "spans"
+
+    span_id: Mapped[str] = mapped_column(primary_key=True)  # 16 hex digits
+    trace_id: Mapped[str] = mapped_column(index=True)  # 32 hex digits, shared by a question's steps
+    parent_id: Mapped[str | None]  # null for the root span
+    name: Mapped[str]  # ask, retrieve, invoke_agent planner, generate_content <model>, ...
+    start_time: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    end_time: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    duration_ms: Mapped[float]
+    status: Mapped[str]  # UNSET, OK or ERROR
+    attributes: Mapped[dict] = mapped_column(JSONB)  # tokens, model, agent, question, ...
 
 
 def get_engine() -> Engine:

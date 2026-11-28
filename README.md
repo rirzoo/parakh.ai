@@ -2,6 +2,8 @@
 
 **Every number, with its source.**
 
+Try it at https://parakh.sites.uprush.in. You don't need to sign in. It runs on a shared demo budget, so late in the day it may show a sample answer.
+
 parakh.ai answers questions about Indian listed companies from their annual reports and exchange filings. Every claim in an answer links to the page or the reported figure it came from. When the filings don't say, it answers "not found in the filings" instead of guessing.
 
 *Parakh* is Hindi for assaying: testing whether something is genuine, the way a jeweller tests gold.

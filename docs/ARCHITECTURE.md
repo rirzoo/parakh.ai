@@ -319,6 +319,19 @@ Set up in Phase 7 (the owner runs the setup, since it creates billed resources);
 7. Check: log in at `https://<service url>/auth/token`, then `curl -N` `/ask`.
 8. Web app on Cloud Run (Phase 8; optional, the web app may be hosted elsewhere): re-run `bash infra/gcp-setup.sh PROJECT_ID` (it is idempotent) to create the `parakh-web` service account and the `GUEST_PASSWORD` secret, then add the guest user as in step 6, with every company and a daily budget (`daily_tokens` 300000), using that secret's value as the password (`gcloud secrets versions access latest --secret GUEST_PASSWORD`). Then `gh variable set WEB_ON_CLOUD_RUN --body true` and re-run the workflow (`gh workflow run deploy.yml`); without the guest user, the web smoke test fails. Then open the `parakh-web` URL and ask the demo question.
 
+**Web app on Uprush (live since 2026-11-28):** https://parakh.sites.uprush.in, project `parakh` on the owner's Uprush account (signed in with GitHub). Uprush builds `web/Dockerfile` and runs it as one always-on service (1 vCPU, 1 GiB). The Cloud Run web steps in the workflow stay off (`WEB_ON_CLOUD_RUN`).
+- **Variables:** `API_URL` (the `parakh-api` `run.app` URL) and `GUEST_EMAIL=guest@parakh.ai` were sent by the CLI from a `web/.env.production` in the deploy folder; `GUEST_PASSWORD` was set by the owner on the project's Variables page, copied from the `GUEST_PASSWORD` secret in Secret Manager. The hosted guest user was added with step 6's recipe: the hash made locally from the secret, inserted by a one-off `parakh-ingest` execution (`--update-env-vars GUEST_HASH=...`, `--args='^;;^-c;;python -c "..."'`: the `^;;^` prefix makes `;;` the list separator, so the script may contain commas).
+- **Deploying (by hand, no CI yet):** the CLI uploads a folder and sends the values of any `.env*` files in it, so it never runs in the repo itself (the root `.env` holds the Gemini key and the database password). Instead, from the repo root:
+  ```
+  d=$(mktemp -d)
+  git ls-files -co --exclude-standard web data/manifest.csv | cpio -pdm "$d"
+  printf 'API_URL=https://parakh-api-wpexiberea-el.a.run.app\nGUEST_EMAIL=guest@parakh.ai\n' > "$d/web/.env.production"
+  cd "$d" && uprush deploy --json --wait 240 --project parakh \
+    --spec '{"parts":[{"name":"web","kind":"web","folder":"web","dockerfile":"Dockerfile","build_context":".","port":8080}],"main":"web"}'
+  ```
+  `build_context: "."` builds from the folder's root, as `web/Dockerfile` expects. A changed variable needs a redeploy.
+- **Settings at request time:** the image is built without the three variables, so any server component that reads them must call `connection()` before checking them; otherwise its "not configured" output is prerendered into the page (found on the first Uprush deploy: `/evals` and the budget meter).
+
 **Unsampled requests (found 2026-11-28):** Cloud Run's front end adds a `traceparent` header to incoming requests, most with the "sampled" flag off. FastAPI's span took it as its parent, and OpenTelemetry's default sampler follows the parent's flag, so every span of such a request recorded nothing: the answer came back, but no `step` events streamed, nothing reached `spans`, and its tokens didn't count against the budget. It looked like a cold-start problem because the few sampled requests worked. `api.OwnTrace`, set as the global propagator, reads no trace context from requests, so each starts a root trace that the default sampler records. It also stops a caller from choosing a trace id, such as another user's, which `/traces/{id}` would then show to both.
 
 **Cost:** Cloud SQL `db-f1-micro` runs all month (about $10); Cloud Run, Artifact Registry, Cloud Storage and Secret Manager are pennies at demo traffic, and the API and the web app scale to zero.

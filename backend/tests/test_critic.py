@@ -55,3 +55,12 @@ def test_a_supported_reply_passes():
 def test_each_check_flags_its_problem(claims, quotes, issue):
     issues = check(reply(claims, quotes), ROWS)
     assert len(issues) == 1 and issue in issues[0]
+
+
+def test_a_negative_figure_matches_a_loss_stated_in_words():
+    loss = Figure(
+        43, "TCS", 2026, "consolidated", "ShareOfProfitLossOfAssociates", "year",
+        Decimal("-3351800000"), "INR", "https://x/xbrl",
+    )  # fmt: skip
+    claims = [("TCS's FY26 share of associates was a loss of Rs 335.18 crore.", [3])]
+    assert check(reply(claims, {}, figures=[3]), ROWS | {3: loss}) == []

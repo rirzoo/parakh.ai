@@ -63,7 +63,9 @@ def rupee_amounts(text: str) -> list[Decimal]:
 
 
 def close(x: Decimal, gold: Decimal, tolerance: Decimal = TOLERANCE) -> bool:
-    return abs(x - gold) <= tolerance * abs(gold)
+    # Magnitudes: text states a loss or an outflow in words ("a loss of Rs 335 crore"), and
+    # `numbers` never reads a minus sign, so a negative figure could otherwise never match.
+    return abs(abs(x) - abs(gold)) <= tolerance * abs(gold)
 
 
 def norm(s: str) -> str:

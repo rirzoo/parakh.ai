@@ -49,6 +49,8 @@ curl -N localhost:8000/ask -H "Authorization: Bearer $TOKEN" -H 'content-type: a
   -d '{"question": "What was TCS consolidated revenue in FY26?"}'
 ```
 
+Besides `/ask`, the API serves `GET /me` (the user's companies, daily budget and tokens used today), `GET /documents/{id}/page/{n}` (an annual-report page as a PNG; `?highlight=<quote>` marks the quoted words), `GET /traces` and `GET /traces/{id}` (the user's own answers, step by step), and `GET /evals` (the runs recorded in `docs/EVALS.md`). The web app in `web/` calls them as a single guest user. Every endpoint and its limits are in `docs/FEATURES.md`.
+
 ## Commands
 
 ```

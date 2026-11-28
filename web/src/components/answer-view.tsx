@@ -41,15 +41,15 @@ export function AnswerView({ answer, children }: { answer: Answer; children?: Re
           </p>
           <h2 id="answer-h" className="sr-only">Answer</h2>
           <p className="max-w-[68ch] text-body-lg text-on-dark">
-            {/* Split out runs like "[1][2]," so a chip group and its punctuation never wrap apart. */}
-            {answer.text.split(/((?:\[\d+\])+[.,;:]?)/).map((part, i) =>
+            {/* Split out runs like "[1][2]," or "[7, 12]." so a chip group and its punctuation never wrap apart. */}
+            {answer.text.split(/((?:\[\d+(?:,\s*\d+)*\])+[.,;:]?)/).map((part, i) =>
               i % 2 ? (
                 <span key={i} className="whitespace-nowrap">
-                  {[...part.matchAll(/\[(\d+)\]/g)].map(([, id]) => {
+                  {[...part.matchAll(/\d+/g)].map(([id], j) => {
                     const source = byId.get(Number(id));
-                    return source && <CitationChip key={id} source={source} onOpen={cite} />;
+                    return source && <CitationChip key={j} source={source} onOpen={cite} />;
                   })}
-                  {part.replace(/\[\d+\]/g, "")}
+                  {part.replace(/\[[\d,\s]+\]/g, "")}
                 </span>
               ) : (
                 part

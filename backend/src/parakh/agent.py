@@ -92,7 +92,12 @@ def find_passages(query: str, symbols=None, fiscal_years=None) -> list[dict]:
 def find_figures(
     symbols: list[str], fiscal_years: list[int], concepts: list[str], statement: str, period: str
 ) -> tuple[list[dict], list[str]]:
-    """Every figure found, as {"kind": "figure", ...Figure fields}, and the ones not reported."""
+    """Every figure found, as {"kind": "figure", ...Figure fields}, and the ones not reported.
+
+    No symbols means every company, and no fiscal years every year loaded, as the tools and the
+    planner's tasks tell the model.
+    """
+    symbols, fiscal_years = symbols or list(COMPANIES), fiscal_years or loaded_years()
     rows, missing = [], []
     with _session() as session:
         for symbol in symbols:

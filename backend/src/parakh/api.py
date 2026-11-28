@@ -34,6 +34,7 @@ log = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    secret()  # no JWT_SECRET, or a short one: fail now, not at the first login
     tracing.setup()  # every answer is traced; the budget is counted from the traces
     # Load the embedding model now, before the server takes requests, not inside the first
     # question: on Cloud Run that load reads ~0.3 GB through the bucket mount.
@@ -339,7 +340,7 @@ def page_image(document_id: int, page: int, user: CurrentUser, session: DB) -> R
 
 
 @app.get("/traces")
-def traces(user: CurrentUser, session: DB, n: int = Query(20, le=100)) -> list[dict]:
+def traces(user: CurrentUser, session: DB, n: int = Query(20, ge=1, le=100)) -> list[dict]:
     """This user's latest questions, newest first."""
     return [
         {

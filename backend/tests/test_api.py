@@ -79,6 +79,13 @@ def test_requests_without_a_good_token_are_refused(client, token):
     assert r.status_code == 401
 
 
+def test_the_api_will_not_start_without_a_jwt_secret(monkeypatch):
+    monkeypatch.setattr(api, "secret", api.secret.__wrapped__)  # uncached, unpatched
+    monkeypatch.setattr(api, "get_settings", lambda: type("S", (), {"jwt_secret": None})())
+    with pytest.raises(RuntimeError, match="JWT_SECRET"), TestClient(api.app):
+        pass  # entering the client runs the lifespan
+
+
 def test_health_needs_no_login(client):
     assert client.get("/health").json() == {"ok": True}
 
@@ -279,6 +286,7 @@ def test_users_see_only_their_own_traces(client, session):
     session.flush()
     headers = bearer(login(client).json()["access_token"])
 
+    assert client.get("/traces?n=0", headers=headers).status_code == 422  # not a LIMIT of 0 or -1
     listed = client.get("/traces", headers=headers).json()
     assert [t["traceId"] for t in listed] == [mine] and listed[0]["seconds"] == 1.5
     steps = client.get(f"/traces/{mine}", headers=headers).json()

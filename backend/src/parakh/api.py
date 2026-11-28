@@ -18,7 +18,7 @@ from opentelemetry import propagate
 from opentelemetry.context import Context
 from opentelemetry.propagators.textmap import TextMapPropagator
 from opentelemetry.sdk.trace import ReadableSpan
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
@@ -134,7 +134,8 @@ def me(user: CurrentUser) -> dict:
 
 
 class Ask(BaseModel):
-    question: str
+    # The web app asks for anyone who visits, so the API bounds what they can send.
+    question: str = Field(min_length=1, max_length=500)
     engine: Literal["rag", "agent", "multi"] = "rag"
 
 

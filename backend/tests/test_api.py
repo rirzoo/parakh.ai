@@ -189,6 +189,12 @@ def test_ask_refuses_what_the_user_cannot_see(client, engine, question, engine_n
     assert r.status_code == status and "event:" not in r.text
 
 
+def test_a_question_must_be_1_to_500_characters(client, engine):
+    assert ask(client, "").status_code == 422
+    assert ask(client, "TCS revenue? " + "x" * 500).status_code == 422
+    assert ask(client, "What was TCS's revenue in FY26?").status_code == 200
+
+
 def test_an_unsampled_request_still_streams_steps_and_records_spans(client, engine, recorded):
     # Cloud Run's front end adds a traceparent header, usually with the "sampled" flag off (00).
     unsampled = {"traceparent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-00"}

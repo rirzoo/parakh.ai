@@ -14,6 +14,9 @@ import pymupdf
 from fastapi import Depends, FastAPI, HTTPException, Path, Query, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.sse import EventSourceResponse, ServerSentEvent
+from opentelemetry import propagate
+from opentelemetry.context import Context
+from opentelemetry.propagators.textmap import TextMapPropagator
 from opentelemetry.sdk.trace import ReadableSpan
 from pydantic import BaseModel
 from sqlalchemy import select
@@ -39,6 +42,29 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="parakh.ai", lifespan=lifespan)
+
+
+class OwnTrace(TextMapPropagator):
+    """Every request starts its own trace: none joins one named by its `traceparent` header.
+
+    Cloud Run's front end sends most requests in with that header's "sampled" flag off, and spans
+    under an unsampled parent record nothing: no steps would stream and no tokens would count.
+    Nor may a caller pick a trace id, such as someone else's. (An empty `CompositePropagator`,
+    or OTEL_PROPAGATORS=none, would hand FastAPI a None context.)
+    """
+
+    def extract(self, carrier, context=None, getter=None) -> Context:
+        return context or Context()
+
+    def inject(self, carrier, context=None, setter=None) -> None:
+        pass
+
+    @property
+    def fields(self) -> set[str]:
+        return set()
+
+
+propagate.set_global_textmap(OwnTrace())
 
 
 @cache

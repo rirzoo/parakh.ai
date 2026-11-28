@@ -138,9 +138,10 @@ def events(response):
     return out
 
 
-def ask(client, question, engine="rag", user="tcs@x.test"):
+def ask(client, question, engine="rag", user="tcs@x.test", headers=None):
     token = login(client, user).json()["access_token"]
-    return client.post("/ask", json={"question": question, "engine": engine}, headers=bearer(token))
+    headers = bearer(token) | (headers or {})
+    return client.post("/ask", json={"question": question, "engine": engine}, headers=headers)
 
 
 def test_ask_streams_each_step_then_the_answer(client, engine, recorded):
@@ -179,6 +180,14 @@ def test_ask_streams_each_step_then_the_answer(client, engine, recorded):
 def test_ask_refuses_what_the_user_cannot_see(client, engine, question, engine_name, status):
     r = ask(client, question, engine_name)
     assert r.status_code == status and "event:" not in r.text
+
+
+def test_an_unsampled_request_still_streams_steps_and_records_spans(client, engine, recorded):
+    # Cloud Run's front end adds a traceparent header, usually with the "sampled" flag off (00).
+    unsampled = {"traceparent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-00"}
+    got = events(ask(client, "What was TCS's attrition in FY26?", headers=unsampled))
+    assert [e for e, _ in got] == ["step", "step", "step", "answer"]
+    assert got[-1][1]["traceId"] != "0af7651916cd43dd8448eb211c80319c"  # a trace of its own
 
 
 def test_an_answer_citing_another_company_is_never_sent(client, engine):

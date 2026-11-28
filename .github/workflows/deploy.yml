@@ -43,15 +43,6 @@ jobs:
           docker build -t "$IMAGE" .
           docker push "$IMAGE"
 
-      - name: Deploy the API
-        run: |
-          gcloud run deploy parakh-api --image "$IMAGE" --region "$REGION" \
-            --service-account "$RUNTIME" --add-cloudsql-instances "$SQL" --set-secrets "$SECRETS" \
-            --add-volume name=data,type=cloud-storage,bucket="$BUCKET",readonly=true \
-            --add-volume-mount volume=data,mount-path=/data \
-            --cpu 2 --memory 4Gi --timeout 300 --min-instances 0 --max-instances 2 \
-            --allow-unauthenticated
-
       - name: Update the ingest job (run it by hand when filings change)
         run: |
           gcloud run jobs deploy parakh-ingest --image "$IMAGE" --region "$REGION" \
@@ -61,7 +52,24 @@ jobs:
             --cpu 4 --memory 8Gi --task-timeout 3h --max-retries 0 \
             --command sh --args=-c,"alembic upgrade head && parakh ingest"
 
-      - name: Smoke test
+      - name: Migrate the database, before the API that needs it
+        run: |  # the ingest job's image and access, running only its first command
+          gcloud run jobs execute parakh-ingest --region "$REGION" --wait \
+            --args=-c,"alembic upgrade head"
+
+      - name: Deploy the API
         run: |
+          gcloud run deploy parakh-api --image "$IMAGE" --region "$REGION" \
+            --service-account "$RUNTIME" --add-cloudsql-instances "$SQL" --set-secrets "$SECRETS" \
+            --add-volume name=data,type=cloud-storage,bucket="$BUCKET",readonly=true \
+            --add-volume-mount volume=data,mount-path=/data \
+            --cpu 2 --memory 4Gi --timeout 300 --min-instances 0 --max-instances 2 \
+            --allow-unauthenticated
+
+      - name: Smoke test
+        run: |  # /health, then a login that reaches the database: a wrong one must get 401, not 500
           url=$(gcloud run services describe parakh-api --region "$REGION" --format 'value(status.url)')
           curl -sf "$url/health"
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$url/auth/token" \
+            -H 'Content-Type: application/json' -d '{"email": "smoke@test", "password": "x"}')
+          test "$code" = 401

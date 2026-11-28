@@ -20,7 +20,7 @@ from opentelemetry.sdk.trace import ReadableSpan, SpanProcessor, TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor, SpanExporter, SpanExportResult
 from sqlalchemy import Integer, func, insert, select
 from sqlalchemy.engine import Engine
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from parakh.db import Span, get_engine
 
@@ -106,6 +106,13 @@ def setup() -> None:
     trace.set_tracer_provider(provider)  # TracerProvider flushes and shuts down at exit
 
 
+def flush() -> None:
+    """Store the spans that have ended now, rather than with the next batch."""
+    provider = trace.get_tracer_provider()
+    if isinstance(provider, TracerProvider):  # not the no-op one used before setup()
+        provider.force_flush()
+
+
 def traced(engine: str) -> Callable:
     """Run an answerer's `ask` inside a span `ask`, so every step it takes joins one trace.
 
@@ -160,16 +167,24 @@ def recent(
 
 
 def tokens_today(session: Session, email: str) -> int:
-    """Model tokens (prompt + output) this user's questions have used since 00:00 UTC."""
-    tokens = Span.attributes["parakh.prompt_tokens"].astext.cast(Integer) + Span.attributes[
-        "parakh.output_tokens"
+    """Model tokens (prompt + output) this user's questions have used since 00:00 UTC.
+
+    Summed over every model call (`generate_content` spans) in the traces of the user's `ask`
+    spans, so an answer that failed after calling the model still counts.
+    """
+    call, ask = Span, aliased(Span)
+    tokens = call.attributes["gen_ai.usage.input_tokens"].astext.cast(Integer) + call.attributes[
+        "gen_ai.usage.output_tokens"
     ].astext.cast(Integer)
     midnight = datetime.combine(datetime.now(UTC).date(), time(), UTC)
     return session.scalar(
-        select(func.coalesce(func.sum(tokens), 0)).where(
-            Span.name == "ask",
-            Span.attributes["parakh.user"].astext == email,
-            Span.start_time >= midnight,
+        select(func.coalesce(func.sum(tokens), 0))
+        .join(ask, ask.trace_id == call.trace_id)
+        .where(
+            call.name.startswith("generate_content"),
+            ask.name == "ask",
+            ask.attributes["parakh.user"].astext == email,
+            ask.start_time >= midnight,
         )
     )
 

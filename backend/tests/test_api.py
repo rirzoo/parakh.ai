@@ -198,26 +198,33 @@ def test_an_answer_citing_another_company_is_never_sent(client, engine):
 
 
 def test_ask_refuses_once_the_daily_budget_is_spent(client, engine, session):
-    session.add(
-        Span(
-            span_id="0" * 16,
-            trace_id="0" * 32,
-            parent_id="1" * 16,  # under FastAPI's `POST /ask` span, as when served
-            name="ask",
-            start_time=datetime.now(UTC),
-            end_time=datetime.now(UTC),
-            duration_ms=1.0,
-            status="UNSET",
-            attributes={
-                "parakh.user": "tcs@x.test",
-                "parakh.prompt_tokens": 49_000,
-                "parakh.output_tokens": 1_000,
-            },
-        )
-    )
+    now = datetime.now(UTC)
+    common = {"trace_id": "0" * 32, "start_time": now, "end_time": now, "duration_ms": 1.0}
+    session.add_all(
+        [  # an answer that failed after its model call: the `ask` span has no token counts
+            Span(span_id="0" * 16, parent_id="1" * 16, name="ask", status="ERROR",
+                 attributes={"parakh.user": "tcs@x.test"}, **common),
+            Span(span_id="2" * 16, parent_id="0" * 16, name="generate_content m", status="UNSET",
+                 attributes={"gen_ai.usage.input_tokens": 49_000,
+                             "gen_ai.usage.output_tokens": 1_000}, **common),
+        ]
+    )  # fmt: skip
     session.flush()
     r = ask(client, "What was TCS's revenue in FY26?")
     assert r.status_code == 429 and "50000" in r.json()["detail"]
+
+
+def test_a_user_gets_one_answer_at_a_time(client, engine):
+    api.answering.add("tcs@x.test")  # as if an answer for this user were still streaming
+    try:
+        got = events(ask(client, "What was TCS's revenue in FY26?"))
+    finally:
+        api.answering.discard("tcs@x.test")
+    assert got == [
+        ("error", {"status": 429, "detail": "one question at a time: wait for your last answer"})
+    ]
+    assert [e for e, _ in events(ask(client, "What was TCS's revenue in FY26?"))][-1] == "answer"
+    assert "tcs@x.test" not in api.answering  # let go once that answer was sent
 
 
 def report_id(session, symbol):

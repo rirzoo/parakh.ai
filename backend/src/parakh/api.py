@@ -246,12 +246,31 @@ def answer_json(a: Answer, document_ids: dict[int, int]) -> dict:
     }
 
 
+# Who is being answered right now. One question at a time per user, so a budget check can't be
+# passed by many questions sent together, before any of them has used tokens.
+# ponytail: per process; with N instances a user can have N answers running at once.
+answering: set[str] = set()
+
+
 @app.post("/ask", response_class=EventSourceResponse)
 async def ask(
     body: Annotated[Ask, Depends(may_ask)], user: CurrentUser, session: DB
 ) -> AsyncIterator[ServerSentEvent]:
     """Stream `step` events as the answer is made (one per finished step: retrieval, model
     call, agent, tool), then one `answer` event, or an `error` event."""
+    if user.email in answering:  # checked and set with no await between: no other request runs
+        detail = "one question at a time: wait for your last answer"
+        yield ServerSentEvent(event="error", data={"status": 429, "detail": detail})
+        return
+    answering.add(user.email)
+    try:
+        async for event in _answer(body, user, session):
+            yield event
+    finally:  # also when the client goes away mid-answer
+        answering.discard(user.email)
+
+
+async def _answer(body: Ask, user: User, session: Session) -> AsyncIterator[ServerSentEvent]:
     loop = asyncio.get_running_loop()
     steps: asyncio.Queue[dict | None] = asyncio.Queue()
 
@@ -263,7 +282,10 @@ async def ask(
         # Set inside this task, so they stay with this request (a task copies the context).
         tracing.user_email.set(user.email)
         tracing.on_step.set(step)
-        return await asyncio.to_thread(run_engine, body.engine, body.question)
+        try:
+            return await asyncio.to_thread(run_engine, body.engine, body.question)
+        finally:  # store this answer's spans now, not in the next batch: the budget reads them
+            await asyncio.to_thread(tracing.flush)
 
     # The checks are done: give the connection back while the answer runs (seconds to minutes),
     # or every streaming answer would hold one while its engine takes another from the same pool.

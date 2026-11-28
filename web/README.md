@@ -55,10 +55,10 @@ npm start        # serve the production build
 
 ## Container
 
-Build from the repo root. The second build context carries `data/manifest.csv`, which the `/coverage` page is built from:
+Build from the repo root, because the `/coverage` page is built from `data/manifest.csv`. `web/Dockerfile.dockerignore` lets in only the app's source and that file:
 
 ```
-docker build --build-context data=./data -f web/Dockerfile -t parakh-web web
+docker build -f web/Dockerfile -t parakh-web .
 docker run --rm -p 8080:8080 --env-file web/.env.local parakh-web
 ```
 

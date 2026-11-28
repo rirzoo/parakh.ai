@@ -1,7 +1,10 @@
+import { connection } from "next/server";
 import { api, apiConfigured } from "@/lib/api";
 
 /** How much of today's shared demo budget is left (GET /me as the guest). Nothing if the API can't say. */
 export async function BudgetMeter() {
+  // Request time first: built without API settings, an early return would be prerendered as the page's answer.
+  await connection();
   if (!apiConfigured) return null;
   const me = await api("/me")
     .then((r) => (r.ok ? r.json() : null))

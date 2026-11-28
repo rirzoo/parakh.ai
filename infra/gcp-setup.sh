@@ -121,6 +121,7 @@ Done. Next (docs/ARCHITECTURE.md, "Deploy"):
   gh variable set GCP_DEPLOYER --body $DEPLOYER
 Add the web app's guest user to the hosted database ("Deploy", step 6), with every company and
 a daily budget: its password is the GUEST_PASSWORD secret (gcloud secrets versions access latest
---secret GUEST_PASSWORD). Then merge to main: the deploy workflow builds the images and deploys
-parakh-api, parakh-ingest and parakh-web.
+--secret GUEST_PASSWORD), then: gh variable set WEB_ON_CLOUD_RUN --body true. Then merge to main:
+the deploy workflow builds the images and deploys parakh-api, parakh-ingest and (with that variable)
+parakh-web.
 EOF

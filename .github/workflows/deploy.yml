@@ -77,11 +77,13 @@ jobs:
           test "$code" = 401
 
       - name: Build and push the web image
+        if: vars.WEB_ON_CLOUD_RUN == 'true'  # off until the web app's host is chosen
         run: |  # data/manifest.csv (the only committed file in data/) builds the /coverage page
           docker build -t "$WEB_IMAGE" --build-context data=./data -f web/Dockerfile web
           docker push "$WEB_IMAGE"
 
       - name: Deploy the web app
+        if: vars.WEB_ON_CLOUD_RUN == 'true'  # off until the web app's host is chosen
         run: |  # it calls the API as the guest user; visitors never sign in
           api=$(gcloud run services describe parakh-api --region "$REGION" --format 'value(status.url)')
           gcloud run deploy parakh-web --image "$WEB_IMAGE" --region "$REGION" \
@@ -92,6 +94,7 @@ jobs:
             --allow-unauthenticated
 
       - name: Smoke test the web app
+        if: vars.WEB_ON_CLOUD_RUN == 'true'  # off until the web app's host is chosen
         run: |  # /evals shows its "Latest run" only if the guest's login and the API call worked
           url=$(gcloud run services describe parakh-web --region "$REGION" --format 'value(status.url)')
           curl -sf -o /dev/null "$url/"

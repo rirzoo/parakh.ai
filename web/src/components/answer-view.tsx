@@ -4,9 +4,10 @@ import { useState, type ReactNode } from "react";
 import { CircleCheck, SearchX } from "lucide-react";
 import { CitationChip } from "@/components/citation-chip";
 import { FiguresTable } from "@/components/figures-table";
+import { PageViewer } from "@/components/page-viewer";
 import { SourceCard } from "@/components/source-card";
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
-import type { Answer } from "@/lib/types";
+import type { Answer, PassageSource } from "@/lib/types";
 
 const eyebrow = "text-eyebrow font-medium uppercase text-fog";
 
@@ -14,6 +15,7 @@ const eyebrow = "text-eyebrow font-medium uppercase text-fog";
 // `children` is the heading above the answer; it sits in the left column so the sources start level with it.
 export function AnswerView({ answer, children }: { answer: Answer; children?: ReactNode }) {
   const [active, setActive] = useState<number | null>(null);
+  const [viewing, setViewing] = useState<PassageSource | null>(null);
   const byId = new Map(answer.sources.map((s) => [s.id, s]));
 
   function cite(id: number) {
@@ -25,7 +27,7 @@ export function AnswerView({ answer, children }: { answer: Answer; children?: Re
   const sourceList = (anchored: boolean) => (
     <div className="flex flex-col gap-3">
       {answer.sources.map((s) => (
-        <SourceCard key={s.id} source={s} active={s.id === active} anchored={anchored} />
+        <SourceCard key={s.id} source={s} active={s.id === active} anchored={anchored} onView={setViewing} />
       ))}
     </div>
   );
@@ -47,7 +49,7 @@ export function AnswerView({ answer, children }: { answer: Answer; children?: Re
                 <span key={i} className="whitespace-nowrap">
                   {[...part.matchAll(/\d+/g)].map(([id], j) => {
                     const source = byId.get(Number(id));
-                    return source && <CitationChip key={j} source={source} onOpen={cite} />;
+                    return source && <CitationChip key={j} source={source} onOpen={cite} onView={setViewing} />;
                   })}
                   {part.replace(/\[[\d,\s]+\]/g, "")}
                 </span>
@@ -92,6 +94,8 @@ export function AnswerView({ answer, children }: { answer: Answer; children?: Re
           </SheetContent>
         </Sheet>
       </div>
+
+      <PageViewer source={viewing} onClose={() => setViewing(null)} />
 
       <aside aria-labelledby="sources-h" className="hidden lg:block">
         <div className="sticky top-[92px] flex max-h-[calc(100dvh-108px)] flex-col gap-4 -mx-1 overflow-y-auto overscroll-contain px-1 pb-2 [scrollbar-color:var(--color-slate)_transparent] [scrollbar-width:thin]">

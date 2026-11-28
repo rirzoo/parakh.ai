@@ -1,9 +1,0 @@
-# An allowlist: only what the build needs. .env.local (the guest's password), node_modules and .next never reach it.
-*
-!src
-!package.json
-!package-lock.json
-!next.config.ts
-!tsconfig.json
-!eslint.config.mjs
-!components.json

@@ -78,8 +78,8 @@ jobs:
 
       - name: Build and push the web image
         if: vars.WEB_ON_CLOUD_RUN == 'true'  # off until the web app's host is chosen
-        run: |  # data/manifest.csv (the only committed file in data/) builds the /coverage page
-          docker build -t "$WEB_IMAGE" --build-context data=./data -f web/Dockerfile web
+        run: |  # from the repo root: data/manifest.csv (the only committed file in data/) builds /coverage
+          docker build -t "$WEB_IMAGE" -f web/Dockerfile .
           docker push "$WEB_IMAGE"
 
       - name: Deploy the web app

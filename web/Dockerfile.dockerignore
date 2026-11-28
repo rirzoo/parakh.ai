@@ -1,0 +1,11 @@
+# Used instead of the repo's .dockerignore when building web/Dockerfile (the build runs from the repo root).
+# An allowlist: web/.env.local (the guest's password), node_modules and .next never reach the build.
+*
+!web/src
+!web/package.json
+!web/package-lock.json
+!web/next.config.ts
+!web/tsconfig.json
+!web/eslint.config.mjs
+!web/components.json
+!data/manifest.csv

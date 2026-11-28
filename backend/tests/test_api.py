@@ -10,7 +10,7 @@ from sqlalchemy import select
 from parakh import api, auth, tracing
 from parakh.answer import Answer, Source
 from parakh.config import get_settings
-from parakh.db import Company, Document, Span, User
+from parakh.db import Chunk, Company, Document, Span, User
 from parakh.figures import Figure
 from parakh.retrieval import Passage
 
@@ -268,6 +268,23 @@ def test_a_cited_page_comes_back_as_an_image(client, session):
     assert client.get(f"/documents/{tcs}/page/99999", headers=bearer(token)).status_code == 404
     infy = client.get(f"/documents/{report_id(session, 'INFY')}/page/1", headers=bearer(token))
     assert infy.status_code == 403  # a company this user can't see
+
+
+def test_a_cited_page_can_highlight_its_quote(client, session):
+    headers = bearer(login(client).json()["access_token"])
+    tcs = report_id(session, "TCS")
+    chunk = session.scalars(select(Chunk).where(Chunk.document_id == tcs).limit(1)).one()
+    words = chunk.text.split()
+    quote = " ".join(words[:6]) + " … " + " ".join(words[-6:])  # as quotes skip words
+    url = f"/documents/{tcs}/page/{chunk.page}"
+
+    def get(highlight=None):
+        return client.get(url, params=highlight and {"highlight": highlight}, headers=headers)
+
+    plain = get().content
+    assert get(quote).content != plain
+    assert get("zzqx no such words").content == plain  # nothing found: nothing drawn
+    assert get("x" * 1001).status_code == 422
 
 
 def span(span_id, trace_id, name, user=None, parent=None):

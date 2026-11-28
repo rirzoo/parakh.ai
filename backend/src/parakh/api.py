@@ -324,8 +324,15 @@ async def _answer(body: Ask, user: User, session: Session) -> AsyncIterator[Serv
 
 
 @app.get("/documents/{document_id}/page/{page}")
-def page_image(document_id: int, page: int, user: CurrentUser, session: DB) -> Response:
-    """One page of an annual report as a PNG: what a passage citation opens."""
+def page_image(
+    document_id: int,
+    page: int,
+    user: CurrentUser,
+    session: DB,
+    highlight: Annotated[str | None, Query(max_length=1000)] = None,
+) -> Response:
+    """One page of an annual report as a PNG: what a passage citation opens. With `highlight`
+    (the cited quote), each place it appears on the page is painted over, like a marker pen."""
     row = session.execute(
         select(Document.path, Company.symbol)
         .join(Company)
@@ -338,7 +345,13 @@ def page_image(document_id: int, page: int, user: CurrentUser, session: DB) -> R
     with pymupdf.open(get_settings().data_dir / row.path) as pdf:
         if not 1 <= page <= pdf.page_count:
             raise HTTPException(404, f"the report has pages 1 to {pdf.page_count}")
-        png = pdf[page - 1].get_pixmap(dpi=144).tobytes("png")  # 2x the PDF's 72 dpi
+        pdf_page = pdf[page - 1]
+        # Quotes skip words with "…", so each piece is looked for on its own. The annotation
+        # lives only in this open copy; nothing is saved.
+        for piece in (highlight or "").split("…"):
+            if len(piece.strip()) >= 3 and (found := pdf_page.search_for(piece.strip())):
+                pdf_page.add_highlight_annot(found)
+        png = pdf_page.get_pixmap(dpi=144).tobytes("png")  # 2x the PDF's 72 dpi
     # Filed reports never change, so the browser may keep the page; "private": not proxies.
     return Response(
         png, media_type="image/png", headers={"Cache-Control": "private, max-age=86400"}

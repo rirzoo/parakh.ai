@@ -265,6 +265,9 @@ async def ask(
         tracing.on_step.set(step)
         return await asyncio.to_thread(run_engine, body.engine, body.question)
 
+    # The checks are done: give the connection back while the answer runs (seconds to minutes),
+    # or every streaming answer would hold one while its engine takes another from the same pool.
+    session.close()  # the session reconnects for the lookup after the answer
     task = asyncio.create_task(work())
     task.add_done_callback(lambda _: steps.put_nowait(None))
     while (item := await steps.get()) is not None:

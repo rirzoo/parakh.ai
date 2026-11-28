@@ -9,11 +9,6 @@ export function sourceTitle(s: Source): string {
   return `${companies[s.symbol]?.short ?? s.symbol} · ${fyLabel(s.fiscalYear)} · ${doc}`;
 }
 
-/** PDF viewers honour #page=N, so a passage link opens on its page. */
-export function sourceHref(s: Source): string {
-  return s.kind === "passage" ? `${s.url}#page=${s.page}` : s.url;
-}
-
 export function SourceCard({ source, active, anchored }: { source: Source; active?: boolean; anchored?: boolean }) {
   return (
     <article
@@ -42,7 +37,7 @@ export function SourceCard({ source, active, anchored }: { source: Source; activ
         </p>
       )}
       <a
-        href={sourceHref(source)}
+        href={source.url} /* a passage's ends in #page=N, which PDF viewers honour */
         target="_blank"
         rel="noreferrer"
         className="mt-3 inline-flex items-center gap-1 rounded-xs text-ui-sm font-ui text-periwinkle hover:underline"

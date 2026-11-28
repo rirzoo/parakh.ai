@@ -2,7 +2,7 @@
 
 import { ArrowUpRight } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { sourceHref, sourceTitle } from "@/components/source-card";
+import { sourceTitle } from "@/components/source-card";
 import type { Source } from "@/lib/types";
 
 // The small [n] marker after a claim. Opens the quote or figure it rests on.
@@ -33,7 +33,7 @@ export function CitationChip({ source, onOpen }: { source: Source; onOpen?: (id:
           </p>
         )}
         <a
-          href={sourceHref(source)}
+          href={source.url}
           target="_blank"
           rel="noreferrer"
           className="mt-4 inline-flex h-8 items-center gap-1 rounded-pill bg-white/10 px-4 text-ui-sm font-ui text-on-dark hover:bg-white/15"

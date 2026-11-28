@@ -129,3 +129,15 @@ def test_ask_without_a_reply_raises(monkeypatch):
     monkeypatch.setattr(agent, "search_passages", lambda *a, **kw: [])
     with pytest.raises(agent.NoAnswer):
         agent.ask("x", llm)
+
+
+def test_find_figures_reads_no_companies_or_years_as_all(monkeypatch):
+    asked = []
+    monkeypatch.setattr(agent, "_session", nullcontext)
+    monkeypatch.setattr(agent, "loaded_years", lambda: [2025, 2026])
+    monkeypatch.setattr(agent, "get_figure", lambda _, *key: asked.append(key[:2]))
+
+    rows, missing = agent.find_figures([], [], ["Rev"], "consolidated", "year")
+
+    assert set(asked) == {(s, y) for s in agent.COMPANIES for y in (2025, 2026)}
+    assert rows == [] and len(missing) == len(asked)

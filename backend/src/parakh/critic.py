@@ -46,6 +46,8 @@ def check(reply: AgentReply, rows: dict[int, Passage | Figure]) -> list[str]:
             texts = [c.text for c in reply.claims if i in c.source_ids]
             text = " ".join(texts or [c.text for c in reply.claims])
             said = rupee_amounts(text) if row.unit == "INR" else numbers(text)
-            if not any(close(x, row.value) for x in said):
+            # By magnitude: prose states a loss or an outflow in words ("a loss of Rs 335 crore")
+            # and `numbers` reads no minus sign. ponytail: the sign itself goes unchecked.
+            if not any(close(x, abs(row.value)) for x in said):
                 issues.append(f"Figure {i}'s value is not stated in the claims that cite it.")
     return issues

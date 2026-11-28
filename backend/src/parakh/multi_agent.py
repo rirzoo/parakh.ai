@@ -140,6 +140,7 @@ def gather(ctx: Context, node_input: list[dict]) -> str:
         rows += [r for r in result["rows"] if r not in rows]
     rows.sort(key=lambda r: r["kind"] == "figure")
     ctx.state["sources"] = {str(i): r for i, r in enumerate(rows, 1)}
+    ctx.state["drafts"] = 0  # per question: `adk web` keeps one session for a whole chat
     if not rows:
         ctx.route = "refuse"
         return ""
@@ -245,8 +246,7 @@ def ask(question: str, model: str | BaseLlm) -> Answer:
     # What the planner already ruled out is part of the answer's not_found.
     planned = state.get("plan", {}).get("not_found", [])
     reply = state["reply"]
-    if planned and reply["claims"]:
-        reply["not_found"] = list(dict.fromkeys(planned + reply["not_found"]))
-    elif planned:
-        reply["not_found"] = planned  # a refusal: the planner's reasons say more than the question
+    if planned:  # `refuse` lists the whole question; the planner's reasons say more than that
+        own = [n for n in reply["not_found"] if n != question]
+        reply["not_found"] = list(dict.fromkeys(planned + own))
     return to_answer(question, state, events, llm, start)

@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
+import { connection } from "next/server";
 import { RunChart } from "@/components/run-chart";
 import { api, apiConfigured } from "@/lib/api";
 import { engineColors, engineNames, smokeRuns, type Run } from "@/lib/evals";
@@ -34,6 +35,7 @@ const scores = [
 ];
 
 async function Runs() {
+  await connection(); // before the check: an image is built without API settings, so it must not be prerendered
   if (!apiConfigured)
     return <p className="text-body text-fog">The eval runs come from the API, which isn&apos;t configured.</p>;
   const r = await api("/evals");

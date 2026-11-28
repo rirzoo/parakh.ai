@@ -129,8 +129,13 @@ def login(body: Login, session: DB) -> dict:
 
 
 @app.get("/me")
-def me(user: CurrentUser) -> dict:
-    return {"email": user.email, "symbols": user.symbols, "dailyTokens": user.daily_tokens}
+def me(user: CurrentUser, session: DB) -> dict:
+    return {
+        "email": user.email,
+        "symbols": user.symbols,
+        "dailyTokens": user.daily_tokens,
+        "tokensToday": tracing.tokens_today(session, user.email),  # what /ask's budget check counts
+    }
 
 
 class Ask(BaseModel):

@@ -42,7 +42,12 @@ def test_login_gives_a_token_that_opens_the_api(client):
 
     me = client.get("/me", headers=bearer(r.json()["access_token"]))
     assert me.status_code == 200
-    assert me.json() == {"email": "tcs@x.test", "symbols": ["TCS"], "dailyTokens": 50_000}
+    assert me.json() == {
+        "email": "tcs@x.test",
+        "symbols": ["TCS"],
+        "dailyTokens": 50_000,
+        "tokensToday": 0,
+    }
 
 
 def test_a_wrong_password_and_an_unknown_email_get_the_same_answer(client):
@@ -225,6 +230,8 @@ def test_ask_refuses_once_the_daily_budget_is_spent(client, engine, session):
     session.flush()
     r = ask(client, "What was TCS's revenue in FY26?")
     assert r.status_code == 429 and "50000" in r.json()["detail"]
+    me = client.get("/me", headers=bearer(login(client).json()["access_token"])).json()
+    assert me["tokensToday"] == 50_000  # the same count, shown to the user
 
 
 def test_a_user_gets_one_answer_at_a_time(client, engine):

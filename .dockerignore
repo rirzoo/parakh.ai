@@ -1,0 +1,10 @@
+# Send the build only what the image copies: never .env, data/, .venv or the web app.
+*
+!backend/pyproject.toml
+!backend/uv.lock
+!backend/README.md
+!backend/alembic.ini
+!backend/migrations
+!backend/src
+!docs/EVALS.md
+**/__pycache__

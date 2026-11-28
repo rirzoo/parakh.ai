@@ -7,6 +7,7 @@ from pydantic import ValidationError
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
+from parakh import tracing
 from parakh.db import get_engine
 
 
@@ -31,6 +32,7 @@ def _recorder():
     exporter = InMemorySpanExporter()
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(exporter))
+    provider.add_span_processor(tracing.Steps())  # as tracing.setup() does: the API streams steps
     trace.set_tracer_provider(provider)
     return exporter
 

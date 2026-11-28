@@ -16,11 +16,12 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Numeric,
+    String,
     UniqueConstraint,
     create_engine,
     func,
 )
-from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, TSVECTOR
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -118,6 +119,19 @@ class Span(Base):
     duration_ms: Mapped[float]
     status: Mapped[str]  # UNSET, OK or ERROR
     attributes: Mapped[dict] = mapped_column(JSONB)  # tokens, model, agent, question, ...
+
+
+class User(Base):
+    """Someone who may call the API. Users are added with `parakh user add`; nobody signs up."""
+
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    email: Mapped[str] = mapped_column(unique=True)
+    password_hash: Mapped[str]  # scrypt$<salt hex>$<hash hex>, see parakh.auth
+    symbols: Mapped[list[str] | None] = mapped_column(ARRAY(String))  # null: every company
+    daily_tokens: Mapped[int] = mapped_column(default=50_000)  # model tokens a day (UTC)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 def get_engine() -> Engine:

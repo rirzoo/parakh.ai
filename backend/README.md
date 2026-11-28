@@ -40,6 +40,15 @@ The model runs on an Intel iGPU by default. On a machine without one, set `EMBED
 
 Every `parakh ask` and `parakh eval` question is traced. Each step it took (search, model call, agent, tool, workflow node) is saved to the `spans` table in Postgres with its time and tokens, and the answer ends with its trace id. `parakh trace` lists recent questions. `parakh trace <id>` shows one answer's steps as a tree, with tokens and cost per model call. `parakh stats` prints p50/p95 latency, output tokens per second and cost per question for each engine. The cost is what the tokens would cost at Gemini's paid list price. The free key itself costs nothing.
 
+## The API
+
+`uv run uvicorn parakh.api:app` serves the HTTP API on port 8000. It needs `JWT_SECRET` (32+ random characters) in its environment. To add a user, run `uv run parakh user add you@example.com --symbols TCS,INFY`. Leave out `--symbols` and the user can ask about every company. Users log in with `POST /auth/token`, then call `POST /ask` and pass the token as `Authorization: Bearer <token>`. The answer streams back as Server-Sent Events: a `step` event each time a step finishes, then the cited answer. Each user has a daily token budget (`--daily-tokens`, 50,000 by default), counted from their traces.
+
+```
+curl -N localhost:8000/ask -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d '{"question": "What was TCS consolidated revenue in FY26?"}'
+```
+
 ## Commands
 
 ```
@@ -54,6 +63,8 @@ uv run adk web adk_agents   # ADK's dev UI: chat with the agent and inspect each
 uv run parakh eval --subset smoke   # score answers on the eval set (docs/EVALS.md)
 uv run parakh trace      # recent questions; `parakh trace <id>` shows one answer step by step
 uv run parakh stats      # p50/p95 latency, tokens/s and cost per question, per engine
+uv run parakh user add you@example.com --symbols TCS   # an API user who may ask about TCS only
+uv run uvicorn parakh.api:app   # the HTTP API on port 8000 (needs JWT_SECRET)
 uv run pytest            # tests
 uv run ruff check        # lint
 uv run ruff format       # format

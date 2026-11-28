@@ -331,12 +331,13 @@ def trace_(
         for depth, s in steps:
             a, notes = s.attributes, []
             if "gen_ai.usage.input_tokens" in a:
-                tin, tout = (
-                    int(a["gen_ai.usage.input_tokens"]),
-                    int(a["gen_ai.usage.output_tokens"]),
-                )
+                # A blocked or cut-short reply has a prompt count but may have no output count.
+                tin = int(a["gen_ai.usage.input_tokens"])
+                tout = int(a.get("gen_ai.usage.output_tokens", 0))
                 price = tracing.cost(a.get("gen_ai.request.model", ""), tin, tout)
-                notes.append(f"{tin} + {tout} tokens" + (f", ${price:.4f}" if price else ""))
+                notes.append(
+                    f"{tin} + {tout} tokens" + (f", ${price:.4f}" if price is not None else "")
+                )
             if s.status == "ERROR":
                 notes.append("ERROR")
             typer.echo(

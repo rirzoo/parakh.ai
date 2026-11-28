@@ -77,10 +77,11 @@ def ask_span(seconds, tokens_in, tokens_out, calls=1, status="UNSET", **extra):
 
 def test_stats_summarise_the_answered_requests():
     asks = [
-        ask_span(2, 1000, 100),
-        ask_span(4, 3000, 100, calls=3),
-        ask_span(10, 2000, 200, calls=2, **{"parakh.refused": True}),
-        ask_span(60, 0, 0, status="ERROR"),  # counted, but not in latency or tokens
+        ask_span(2, 1000, 100, **{"parakh.question": "a"}),
+        ask_span(4, 3000, 100, calls=3, **{"parakh.question": "b"}),
+        ask_span(1, 0, 0, status="ERROR", **{"parakh.question": "c"}),  # retried: answered next
+        ask_span(10, 2000, 200, calls=2, **{"parakh.question": "c", "parakh.refused": True}),
+        ask_span(60, 0, 0, status="ERROR", **{"parakh.question": "d"}),  # never answered
     ]
 
     s = tracing.stats(asks, model_ms=8000)

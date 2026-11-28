@@ -1,9 +1,10 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { Suspense } from "react";
-import { AnswerView } from "@/components/answer-view";
 import { AskBox } from "@/components/ask-box";
+import { AskStream } from "@/components/ask-stream";
 import { sampleAnswer } from "@/fixtures/answer";
+import { toEngine } from "@/lib/steps";
 import { QueryBox } from "./query-box";
 
 export const metadata: Metadata = { title: "Ask" };
@@ -43,7 +44,7 @@ export default function AskPage({ searchParams }: PageProps<"/ask">) {
 }
 
 async function Result({ searchParams }: { searchParams: PageProps<"/ask">["searchParams"] }) {
-  const q = (await searchParams).q;
+  const { q, engine } = await searchParams;
   const question = typeof q === "string" ? q.trim() : "";
 
   if (!question) {
@@ -66,20 +67,7 @@ async function Result({ searchParams }: { searchParams: PageProps<"/ask">["searc
     );
   }
 
-  // ponytail: one fixture answer until the /ask API exists (Phase 7); any other question says so instead of
-  // pretending the sample answers it.
-  const isSample = question === sampleAnswer.question;
-  return (
-    <AnswerView answer={sampleAnswer}>
-      <div className="mb-2 flex flex-col gap-3">
-        <h1 className="text-h2 font-display">{isSample ? question : sampleAnswer.question}</h1>
-        {!isSample && (
-          <p className="text-ui-sm leading-5 text-fog">
-            Live answers aren&apos;t switched on yet, so this is a sample answer drawn from the filings. You asked:
-            “{question}”
-          </p>
-        )}
-      </div>
-    </AnswerView>
-  );
+  // key: a new question or engine starts a new answer.
+  const chosen = toEngine(engine);
+  return <AskStream key={`${chosen}:${question}`} question={question} engine={chosen} />;
 }

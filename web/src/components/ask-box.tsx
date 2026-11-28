@@ -8,6 +8,7 @@ export function AskBox({ defaultValue, className }: { defaultValue?: string; cla
   return (
     <Form
       action="/ask"
+      id="ask-form" // the engine picker on /ask joins this form through its inputs' form="ask-form"
       role="search"
       className={cn(
         "flex w-full items-center gap-1 rounded-full bg-white/10 p-1 pl-5 ring-1 ring-white/15 backdrop-blur-md transition-shadow focus-within:ring-2 focus-within:ring-primary/60 sm:w-[36rem]",

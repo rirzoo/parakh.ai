@@ -1,7 +1,7 @@
-import { ArrowUpRight } from "lucide-react";
+import { ArrowRight, ArrowUpRight } from "lucide-react";
 import { companies } from "@/lib/companies";
 import { fyLabel } from "@/lib/format";
-import type { Source } from "@/lib/types";
+import type { PassageSource, Source } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 export function sourceTitle(s: Source): string {
@@ -9,12 +9,22 @@ export function sourceTitle(s: Source): string {
   return `${companies[s.symbol]?.short ?? s.symbol} · ${fyLabel(s.fiscalYear)} · ${doc}`;
 }
 
-/** PDF viewers honour #page=N, so a passage link opens on its page. */
-export function sourceHref(s: Source): string {
-  return s.kind === "passage" ? `${s.url}#page=${s.page}` : s.url;
+/** A passage whose page the API can render: live answers have a document id, the sample answer doesn't. */
+export function viewable(s: Source): s is PassageSource & { documentId: number } {
+  return s.kind === "passage" && s.documentId !== null;
 }
 
-export function SourceCard({ source, active, anchored }: { source: Source; active?: boolean; anchored?: boolean }) {
+export function SourceCard({
+  source,
+  active,
+  anchored,
+  onView,
+}: {
+  source: Source;
+  active?: boolean;
+  anchored?: boolean;
+  onView?: (s: PassageSource) => void;
+}) {
   return (
     <article
       id={anchored ? `source-${source.id}` : undefined}
@@ -41,16 +51,27 @@ export function SourceCard({ source, active, anchored }: { source: Source; activ
           <code>{source.concept}</code>
         </p>
       )}
-      <a
-        href={sourceHref(source)}
-        target="_blank"
-        rel="noreferrer"
-        className="mt-3 inline-flex items-center gap-1 rounded-xs text-ui-sm font-ui text-periwinkle hover:underline"
-      >
-        {source.kind === "passage" ? `Open page ${source.page}` : "Open filing"}
-        <ArrowUpRight className="size-3.5" aria-hidden="true" />
-        <span className="sr-only">(opens BSE in a new tab)</span>
-      </a>
+      {viewable(source) && onView ? (
+        <button
+          type="button"
+          onClick={() => onView(source)}
+          className="mt-3 inline-flex items-center gap-1 rounded-xs text-ui-sm font-ui text-periwinkle hover:underline"
+        >
+          Open page {source.page}
+          <ArrowRight className="size-3.5" aria-hidden="true" />
+        </button>
+      ) : (
+        <a
+          href={source.url} /* a passage's ends in #page=N, which PDF viewers honour */
+          target="_blank"
+          rel="noreferrer"
+          className="mt-3 inline-flex items-center gap-1 rounded-xs text-ui-sm font-ui text-periwinkle hover:underline"
+        >
+          {source.kind === "passage" ? `Open page ${source.page}` : "Open filing"}
+          <ArrowUpRight className="size-3.5" aria-hidden="true" />
+          <span className="sr-only">(opens BSE in a new tab)</span>
+        </a>
+      )}
     </article>
   );
 }

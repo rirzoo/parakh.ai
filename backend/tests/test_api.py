@@ -10,7 +10,7 @@ from sqlalchemy import select
 from parakh import api, auth, tracing
 from parakh.answer import Answer, Source
 from parakh.config import get_settings
-from parakh.db import Company, Document, Span, User
+from parakh.db import Chunk, Company, Document, Span, User
 from parakh.figures import Figure
 from parakh.retrieval import Passage
 
@@ -42,7 +42,12 @@ def test_login_gives_a_token_that_opens_the_api(client):
 
     me = client.get("/me", headers=bearer(r.json()["access_token"]))
     assert me.status_code == 200
-    assert me.json() == {"email": "tcs@x.test", "symbols": ["TCS"], "dailyTokens": 50_000}
+    assert me.json() == {
+        "email": "tcs@x.test",
+        "symbols": ["TCS"],
+        "dailyTokens": 50_000,
+        "tokensToday": 0,
+    }
 
 
 def test_a_wrong_password_and_an_unknown_email_get_the_same_answer(client):
@@ -189,6 +194,12 @@ def test_ask_refuses_what_the_user_cannot_see(client, engine, question, engine_n
     assert r.status_code == status and "event:" not in r.text
 
 
+def test_a_question_must_be_1_to_500_characters(client, engine):
+    assert ask(client, "").status_code == 422
+    assert ask(client, "TCS revenue? " + "x" * 500).status_code == 422
+    assert ask(client, "What was TCS's revenue in FY26?").status_code == 200
+
+
 def test_an_unsampled_request_still_streams_steps_and_records_spans(client, engine, recorded):
     # Cloud Run's front end adds a traceparent header, usually with the "sampled" flag off (00).
     unsampled = {"traceparent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-00"}
@@ -219,6 +230,8 @@ def test_ask_refuses_once_the_daily_budget_is_spent(client, engine, session):
     session.flush()
     r = ask(client, "What was TCS's revenue in FY26?")
     assert r.status_code == 429 and "50000" in r.json()["detail"]
+    me = client.get("/me", headers=bearer(login(client).json()["access_token"])).json()
+    assert me["tokensToday"] == 50_000  # the same count, shown to the user
 
 
 def test_a_user_gets_one_answer_at_a_time(client, engine):
@@ -255,6 +268,23 @@ def test_a_cited_page_comes_back_as_an_image(client, session):
     assert client.get(f"/documents/{tcs}/page/99999", headers=bearer(token)).status_code == 404
     infy = client.get(f"/documents/{report_id(session, 'INFY')}/page/1", headers=bearer(token))
     assert infy.status_code == 403  # a company this user can't see
+
+
+def test_a_cited_page_can_highlight_its_quote(client, session):
+    headers = bearer(login(client).json()["access_token"])
+    tcs = report_id(session, "TCS")
+    chunk = session.scalars(select(Chunk).where(Chunk.document_id == tcs).limit(1)).one()
+    words = chunk.text.split()
+    quote = " ".join(words[:6]) + " … " + " ".join(words[-6:])  # as quotes skip words
+    url = f"/documents/{tcs}/page/{chunk.page}"
+
+    def get(highlight=None):
+        return client.get(url, params=highlight and {"highlight": highlight}, headers=headers)
+
+    plain = get().content
+    assert get(quote).content != plain
+    assert get("zzqx no such words").content == plain  # nothing found: nothing drawn
+    assert get("x" * 1001).status_code == 422
 
 
 def span(span_id, trace_id, name, user=None, parent=None):

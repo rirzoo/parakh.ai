@@ -1,5 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Inter } from "next/font/google";
+import { Suspense } from "react";
+import { BudgetMeter } from "@/components/budget-meter";
 import { Nav } from "@/components/nav";
 import { Footer } from "@/components/footer";
 import "./globals.css";
@@ -20,7 +22,14 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html lang="en-IN" className={inter.variable}>
       <body className="flex min-h-dvh flex-col">
-        <Nav />
+        {/* The meter is live data, so it streams in; every page around it stays prerendered. */}
+        <Nav
+          budget={
+            <Suspense>
+              <BudgetMeter />
+            </Suspense>
+          }
+        />
         <div className="flex-1">{children}</div>
         <Footer />
       </body>

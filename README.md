@@ -10,12 +10,12 @@ parakh.ai answers questions about Indian listed companies from their annual repo
 
 ## What it does
 
-- **Answers with citations.** Ask "What was Infosys's consolidated revenue in FY26?" and get a short answer, a table of the figures it used, and numbered citations. Each citation opens the annual-report page with the quoted words highlighted, or the XBRL figure from the exchange filing.
-- **Handles Indian filing conventions.** Figures are stored in rupees exactly as filed and shown in crore. Each one carries its company, financial year (April to March) and whether it is standalone or consolidated.
-- **Checks its own answers.** In the `multi` engine, code (not a model) checks the draft before it is shown: every quote must be in its passage, every number must match the filed figure, and every cited source must be one the model was actually given. A draft that fails goes back once with the problems listed. The evals score every engine with the same checks.
-- **Three ways to answer.** `rag`: one model call over hybrid search (vector + keyword). `agent`: a Google ADK agent that picks its own searches and figures. `multi`: a planner, parallel lookups, an answerer and a critic that sends a wrong answer back once.
-- **Shows how each answer was made.** Every search, model call and tool call is traced with its time and tokens. The web app draws a timeline for each answer.
-- **Measures itself.** A 30-question eval set scores numbers, cited pages, citation support and refusals. Results are in [`docs/EVALS.md`](docs/EVALS.md) and on the web app's Evals page.
+- Answers come with citations. Ask "What was Infosys's consolidated revenue in FY26?" and get a short answer, a table of the figures it used, and numbered citations. Each citation opens the annual-report page with the quoted words highlighted, or the XBRL figure from the exchange filing.
+- It follows Indian filing conventions. Figures are stored in rupees exactly as filed and shown in crore. Each one carries its company, financial year (April to March) and whether it is standalone or consolidated.
+- It checks its own answers. In the `multi` engine, code (not a model) checks the draft before it is shown: every quote must be in its passage, every number must match the filed figure, and every cited source must be one the model was actually given. A draft that fails goes back once with the problems listed. The evals score every engine with the same checks.
+- There are three ways to answer. `rag`: one model call over hybrid search (vector + keyword). `agent`: a Google ADK agent that picks its own searches and figures. `multi`: a planner, parallel lookups, an answerer and a critic that sends a wrong answer back once.
+- It shows how each answer was made. Every search, model call and tool call is traced with its time and tokens. The web app draws a timeline for each answer.
+- It measures itself. A 30-question eval set scores numbers, cited pages, citation support and refusals. Results are in [`docs/EVALS.md`](docs/EVALS.md) and on the web app's Evals page.
 
 ## Coverage
 
@@ -43,18 +43,6 @@ flowchart LR
 5. **Serve.** The API streams each step as Server-Sent Events, then the cited answer. The web app calls it as a guest user, so visitors don't sign in.
 
 More detail: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). Every feature and its limits: [`docs/FEATURES.md`](docs/FEATURES.md).
-
-## Results
-
-Latest smoke-set run per engine (9 questions; full history in [`docs/EVALS.md`](docs/EVALS.md)):
-
-| Engine | Numbers right | Passage answers right | Citations that hold up | Correct refusals | False refusals | p95 seconds | Tokens per question |
-|---|---|---|---|---|---|---|---|
-| `rag` | 100% (5/5) | 50% (1/2) | 100% (13/13) | 100% (2/2) | 0% (0/7) | 42.0 | 8,881 |
-| `agent` | 100% (5/5) | 50% (1/2) | 90% (9/10) | 100% (2/2) | 0% (0/7) | 266.3 | 6,576 |
-| `multi` | 100% (5/5) | 50% (1/2) | 100% (8/8) | 100% (2/2) | 0% (0/7) | 18.0 | 2,800 |
-
-Passage questions are the weak spot: retrieval finds a gold page in the top 10 for 7 of the 8 passage questions in the full set, and the smoke runs miss one of two.
 
 ## Stack
 

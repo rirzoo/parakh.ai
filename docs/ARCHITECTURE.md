@@ -177,7 +177,7 @@ ask (parakh.engine=multi)                     ask (parakh.engine=rag)
    └─ invoke_node critic
 ```
 `parakh ask` and `parakh eval` call `tracing.setup()`; tests and other commands don't, so their spans go nowhere.
-- **Reading traces:** `parakh trace` lists recent root spans (`tracing.recent()`), `parakh trace <id>` prints one trace as a tree (`tracing.tree()`: spans grouped by `parent_id`, walked depth first, in start order; a unique id prefix is enough), and `parakh stats` summarises the latest root spans per engine (`tracing.stats()`): p50/p95 of the root's duration, calls and tokens per question from its attributes, output tokens per second of time inside `generate_content` spans (`tracing.model_ms()`), and mean cost. Failed questions count as errors and are left out of the rest. The same answers in SQL:
+- **Reading traces:** `parakh trace` lists recent root spans (`tracing.recent()`), `parakh trace <id>` prints one trace as a tree (`tracing.tree()`: spans grouped by `parent_id`, walked depth first, in start order; a unique id prefix is enough), and `parakh stats` summarises the latest root spans per engine (`tracing.stats()`): p50/p95 of the root's duration, calls and tokens per question from its attributes, output tokens per second of time inside `generate_content` spans (`tracing.model_ms()`), and mean cost. A question counts once however often it was retried (an eval retries after an outage or a quota wait, and each attempt is a root span); errors are the questions no attempt answered, and failed attempts are left out of the rest. p95 is the nearest rank (`ceil(0.95 n)`-th fastest). The same answers in SQL:
   ```sql
   -- one answer, step by step
   SELECT name, duration_ms, attributes->>'gen_ai.usage.input_tokens' AS tokens_in

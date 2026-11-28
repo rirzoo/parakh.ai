@@ -9,6 +9,7 @@ thread writes them in batches, and the rest go when the process exits.
 import functools
 import inspect
 import logging
+import math
 import statistics
 from collections import defaultdict
 from collections.abc import Callable, Sequence
@@ -167,8 +168,12 @@ def model_ms(session: Session, trace_ids: list[str]) -> float:
 def stats(asks: list[Span], model_ms: float) -> dict[str, str]:
     """Request metrics from root `ask` spans; `model_ms` is the model time of the answered ones."""
     answered = [s for s in asks if s.status != "ERROR"]
+    # A retry (evals retry after an outage or a quota wait) is a new `ask` span for the same
+    # question: count questions, and as errors only those that never got an answer.
+    questions = {s.attributes.get("parakh.question") for s in asks}
+    errors = questions - {s.attributes.get("parakh.question") for s in answered}
     if not answered:
-        return {"questions": str(len(asks)), "errors": str(len(asks))}
+        return {"questions": str(len(questions)), "errors": str(len(errors))}
     seconds = sorted(s.duration_ms / 1000 for s in answered)
 
     def total(key: str) -> list:
@@ -180,11 +185,11 @@ def stats(asks: list[Span], model_ms: float) -> dict[str, str]:
         for i, o in zip(total("parakh.prompt_tokens"), total("parakh.output_tokens"), strict=True)
     ]
     return {
-        "questions": str(len(asks)),
-        "errors": str(len(asks) - len(answered)),
+        "questions": str(len(questions)),
+        "errors": str(len(errors)),
         "refused": str(sum(total("parakh.refused"))),
         "p50 s": f"{statistics.median(seconds):.1f}",
-        "p95 s": f"{seconds[min(len(seconds) - 1, int(0.95 * len(seconds)))]:.1f}",
+        "p95 s": f"{seconds[math.ceil(0.95 * len(seconds)) - 1]:.1f}",  # nearest rank
         "calls/q": f"{statistics.mean(total('parakh.calls')):.2f}",
         "tokens/q": f"{statistics.mean(tokens):.0f}",
         # How fast the model writes: output tokens over the time spent in model calls.

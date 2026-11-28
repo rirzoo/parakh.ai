@@ -3,6 +3,7 @@ needs a login token (`Authorization: Bearer <token>`)."""
 
 import asyncio
 import logging
+import secrets
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from functools import cache
@@ -85,11 +86,17 @@ def health() -> dict:
     return {"ok": True}
 
 
+# Checked against when the email is unknown, so that failure takes as long as a wrong password.
+NO_USER = auth.hash_password(secrets.token_urlsafe())
+
+
 @app.post("/auth/token")
 def login(body: Login, session: DB) -> dict:
     user = session.scalar(select(User).where(User.email == body.email))
-    # One answer for a wrong email and a wrong password: no telling which emails exist.
-    if not user or not auth.check_password(body.password, user.password_hash):
+    # One answer, in the same time, for a wrong email and a wrong password: no telling which
+    # emails exist.
+    stored = user.password_hash if user else NO_USER
+    if not auth.check_password(body.password, stored) or not user:
         raise HTTPException(401, "wrong email or password")
     return {"access_token": auth.make_token(user.email, secret()), "token_type": "bearer"}
 

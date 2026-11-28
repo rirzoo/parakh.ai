@@ -51,6 +51,13 @@ def test_a_wrong_password_and_an_unknown_email_get_the_same_answer(client):
     assert wrong.json() == unknown.json()
 
 
+def test_an_unknown_email_still_checks_a_password_so_it_takes_as_long(client, monkeypatch):
+    checked = []
+    monkeypatch.setattr(auth, "check_password", lambda pw, stored: checked.append(stored))
+    assert login(client, email="who@x.test").status_code == 401
+    assert checked == [api.NO_USER]
+
+
 @pytest.mark.parametrize(
     "token",
     [

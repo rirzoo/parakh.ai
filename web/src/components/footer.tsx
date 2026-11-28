@@ -9,7 +9,7 @@ export function Footer() {
           <Logo />
           <p className="max-w-xs text-body text-fog">Every number, with its source.</p>
         </div>
-        <FooterColumn title="Product" links={[["Ask", "/ask"], ["Coverage", "/coverage"]]} />
+        <FooterColumn title="Product" links={[["Ask", "/ask"], ["Coverage", "/coverage"], ["Evals", "/evals"]]} />
         <FooterColumn title="Project" links={[["GitHub", "https://github.com/rirzoo/parakh.ai"]]} />
       </div>
       <div className="wrap">

@@ -10,6 +10,7 @@ import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/s
 const links = [
   { href: "/ask", label: "Ask" },
   { href: "/coverage", label: "Coverage" },
+  { href: "/evals", label: "Evals" },
 ];
 
 const linkClass =
@@ -43,18 +44,22 @@ function NavLinks({ className }: { className: string }) {
   );
 }
 
-export function Nav() {
+/** `budget`: the demo budget meter, a server component the layout passes in (a client component can't fetch it). */
+export function Nav({ budget }: { budget?: React.ReactNode }) {
   return (
     <header className="sticky top-0 z-40 bg-night">
       <nav className="wrap flex h-[72px] items-center gap-4" aria-label="Main">
         <Logo />
         <NavLinks className="ml-6 hidden items-center gap-1 md:flex" />
-        <Link
-          href="/ask"
-          className="ml-auto flex h-10 items-center rounded-xl bg-primary px-5 text-ui font-ui text-on-primary transition-colors hover:bg-[#4458e0]"
-        >
-          Ask parakh
-        </Link>
+        <div className="ml-auto flex items-center gap-5">
+          {budget}
+          <Link
+            href="/ask"
+            className="flex h-10 items-center rounded-xl bg-primary px-5 text-ui font-ui text-on-primary transition-colors hover:bg-[#4458e0]"
+          >
+            Ask parakh
+          </Link>
+        </div>
         <Sheet>
           <SheetTrigger
             className="flex size-10 items-center justify-center rounded-full text-on-dark hover:bg-white/8 md:hidden"
